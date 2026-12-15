@@ -1,5 +1,20 @@
 # Pixora – Release notes
 
+## 1.1.7 — cut & join in the video editor, per-page limits in the popup (December 2026)
+
+### New
+- **Cut out parts of a video**: remove any number of parts from the middle of a recording; the rest is joined up. Cut on the timeline (scissors, then drag across it; or *Cut here* at the playhead) or from the playhead in the new **Cut & join** tab. Cuts show as red blocks on the timeline, with handles to move their edges, and are skipped while the video plays.
+- **Join other videos**: add videos from your computer or from a link (MP4 / WebM) to play before or after the recording. They show on the timeline in order, with their own frames, and can be trimmed and cut there too. The export fits them to the recording's size.
+- **One timeline for the whole video**: a Video track with each clip as its own block, a ruler with the total length and a playhead with its time.
+- Cuts, joined videos and added audio are saved with the recording. **Download** gives the edited video when there are edits; Export shows the length of the whole video.
+
+### Improved
+- The popup turns off what a page can't do: on Chrome's own pages (Settings, Extensions…) only *Visible part* screenshots work, and on the Chrome Web Store and other extensions' pages Pixora's captures of the page are off, with a note saying why.
+- Fixed for good: hovering Desktop, Camera Only, This Tab or Custom Area could leave the popup as a small empty box when the popup was squeezed (a VM or Remote Desktop session). The hint now places itself once, so it can't loop.
+- Video editor: side tabs as icons with their names on hover; a tidier Audio and Cut & join panel; audio clips have Pause while they play; the side panel fills the screen height while the page scrolls.
+- Dialogs: the buttons sit in their own bar, and the Export window no longer jumps to the top while it shows progress.
+- Security updates of the build tools (no known vulnerabilities).
+
 ## 1.1.6 — line designs, editable drawings after reload, copy between images (November 2026)
 
 ### New

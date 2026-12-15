@@ -11,6 +11,46 @@ export interface CutRange {
   id: string;
   start: number;
   end: number;
+  /** A joined video this cut is in (times are then that video's own); none = the recording. */
+  clipId?: string;
+}
+
+/**
+ * Fits a new or changed cut into the free gap around `anchor` (where it started) in its own clip:
+ * it never overlaps another cut, and something of the clip is always kept. Null when it can't fit.
+ */
+export function fitCut<T extends { id: string; start: number; end: number; clipId?: string }>(cuts: T[], next: T, length: number, anchor: { start: number; end: number } = next): T | null {
+  const others = cuts.filter((c) => c.id !== next.id && (c.clipId ?? '') === (next.clipId ?? ''));
+  const eps = 1e-6;
+  if (others.some((o) => anchor.start > o.start + eps && anchor.start < o.end - eps)) return null;
+  const lo = Math.max(0, ...others.filter((o) => o.end <= anchor.start + eps).map((o) => o.end));
+  const hi = Math.min(length, ...others.filter((o) => o.start >= anchor.start - eps && o.end > anchor.start + eps).map((o) => o.start));
+  const start = Math.max(lo, next.start);
+  const end = Math.min(hi, next.end);
+  if (end - start < 0.1 - eps) return null;
+  if (cutSeconds([...others, { start, end }], 0, length) > length - 0.1 + eps) return null;
+  return { ...next, start, end };
+}
+
+/** Joins cuts that overlap in the same clip (older saves could hold such cuts). */
+export function mergeOverlaps<T extends { id: string; start: number; end: number; clipId?: string }>(cuts: T[]): T[] {
+  const out: T[] = [];
+  for (const c of [...cuts].sort((a, b) => (a.clipId ?? '').localeCompare(b.clipId ?? '') || a.start - b.start)) {
+    const last = out[out.length - 1];
+    if (last && (last.clipId ?? '') === (c.clipId ?? '') && c.start < last.end) out[out.length - 1] = { ...last, end: Math.max(last.end, c.end) };
+    else out.push(c);
+  }
+  return out;
+}
+
+/** Cuts in the recording itself / in one joined video. */
+export const recordingCuts = <T extends { clipId?: string }>(cuts: T[]): T[] => cuts.filter((c) => !c.clipId);
+export const clipCuts = <T extends { clipId?: string }>(cuts: T[], clipId: string): T[] => cuts.filter((c) => c.clipId === clipId);
+
+/** Length of the exported video: the recording (trimmed, minus its cuts) plus every joined video minus its cuts. */
+export function sequenceLength(cuts: CutRange[], start: number, end: number, joins: Array<Pick<JoinClip, 'id' | 'durationSec'>>): number {
+  const main = end - start - cutSeconds(recordingCuts(cuts), start, end);
+  return main + joins.reduce((sum, j) => sum + j.durationSec - cutSeconds(clipCuts(cuts, j.id), 0, j.durationSec), 0);
 }
 
 /** Another video joined to the recording. */

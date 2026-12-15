@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChoiceCards, ChoiceSection } from '@/shared/components/ChoiceCards';
-import { Check, ChevronDown, Clapperboard, Clock, Copy, Download, EyeOff, FastForward, FileOutput, FileVideo, FolderOpen, History, Images, ListOrdered, Mic, Music, Pencil, Play, Rewind, Save, Trash2, Upload, VolumeX, Volume2, Globe, Scissors, Maximize2, Gauge, Layers, Workflow, X } from 'lucide-react';
+import { Check, ChevronDown, Info, Clapperboard, Clock, Copy, Download, EyeOff, FastForward, FileOutput, FileVideo, FolderOpen, History, Images, ListOrdered, Mic, Music, Pencil, Play, Rewind, Save, Trash2, Upload, VolumeX, Volume2, Globe, Scissors, Maximize2, Gauge, Layers, Workflow, X } from 'lucide-react';
 import type { AppErrorInfo, CaptureRecord, HardwareAcceleration, Marker, VideoContainer, VideoRedaction } from '@/shared/types';
 import { ChaptersPanel, PrivacyPanel, RedactionPreview, TrimEditor } from '../components/VideoTools';
 import { FramesPanel } from '../components/FramesPanel';
@@ -32,7 +32,7 @@ import { useTheme } from '@/shared/hooks/useTheme';
 import { broadcast, errorInfoOf } from '@/shared/messaging/client';
 import { addCapture, deleteCapture, getCapture, getCaptureBlob, getJoinBlob, listCaptures, syncJoinBlobs, updateCapture } from '@/history/history-service';
 import { CutJoinPanel, useCutPreview } from '../components/CutJoinPanel';
-import { cutSeconds, type CutRange, type JoinClip } from '../services/join-service';
+import { mergeOverlaps, recordingCuts, sequenceLength, type CutRange, type JoinClip } from '../services/join-service';
 import { downloadBlob, SAVED_TO_FOLDER, showInFolder } from '@/shared/utils/download';
 import { extensionForMime, stripExtension } from '@/shared/utils/filename';
 import { formatBytes, formatDateTime, formatDuration, formatResolution } from '@/shared/utils/format';
@@ -136,6 +136,8 @@ export function VideoApp() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [muting, setMuting] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  /** Download with the edits: the export dialog opens and starts at once (same format as the recording). */
+  const [autoDownload, setAutoDownload] = useState(false);
   const playerRef = useRef<VideoPlayerHandle>(null);
   /** Height of the video chosen by dragging the bar under it (null: fits the window). */
   const [playerHeight, setPlayerHeight] = useState<number | null>(() => {
@@ -192,7 +194,7 @@ export function VideoApp() {
       setOverlays(await fromStored(rec.overlays));
       setVideoWatermark(rec.videoWatermark ?? null);
       // Cut & join: the joined videos' files are kept next to the recording.
-      setCuts(rec.cuts ?? []);
+      setCuts(mergeOverlaps(rec.cuts ?? []));
       const loadedJoins = (await Promise.all((rec.joins ?? []).map(async (j) => {
         const file = await getJoinBlob(rec.id, j.id).catch(() => undefined);
         return file ? { ...j, file } : null;
@@ -404,7 +406,22 @@ export function VideoApp() {
   }, []);
   // Added audio plays with the video (silent while a voice-over is recorded, so the microphone doesn't hear it).
   useAudioPreview(audioClips, playerRef, masterVolume, voiceRecording);
-  useCutPreview(playerRef, cuts, Boolean(url && record && blob));
+  useCutPreview(playerRef, useMemo(() => recordingCuts(cuts), [cuts]), Boolean(url && record && blob));
+  // A joined video that is removed takes its cuts with it.
+  useEffect(() => {
+    if (cuts.some((c) => c.clipId && !joins.some((j) => j.id === c.clipId))) setCuts((list) => list.filter((c) => !c.clipId || joins.some((j) => j.id === c.clipId)));
+  }, [joins, cuts]);
+  // Joined videos on the timeline need a playable address for their frames.
+  const joinUrls = useRef(new Map<string, { file: Blob; url: string }>());
+  const joinsOnTimeline = useMemo(() => {
+    const urls = joinUrls.current;
+    for (const [id, v] of urls) if (!joins.some((j) => j.id === id && j.file === v.file)) { URL.revokeObjectURL(v.url); urls.delete(id); }
+    return joins.map((j) => {
+      if (!urls.has(j.id)) urls.set(j.id, { file: j.file, url: URL.createObjectURL(j.file) });
+      return { id: j.id, name: j.name, durationSec: j.durationSec, position: j.position, url: urls.get(j.id)!.url };
+    });
+  }, [joins]);
+  const hasEdits = cuts.length > 0 || joins.length > 0 || audibleClips(audioClips).length > 0;
 
   const download = useCallback(
     async (saveAs: boolean, data?: Blob, name?: string) => {
@@ -620,7 +637,12 @@ export function VideoApp() {
           <Button icon={<FileOutput size={16} />} aria-label="Export / Convert" title="Export / Convert" onClick={() => setExportOpen(true)}>
             <span className={styles.btnText}>Export / Convert</span>
           </Button>
-          <Button variant="primary" icon={<Download size={16} />} loading={downloadingVideo} onClick={() => void download(false)}>
+          <Button variant="primary" icon={<Download size={16} />} loading={downloadingVideo}
+            title={hasEdits ? 'Downloads the video with your cuts, joined videos and added audio' : undefined}
+            onClick={() => {
+              // With cuts, joined videos or added audio the original file is not what the user sees: export it.
+              if (hasEdits) { setAutoDownload(true); setExportOpen(true); } else void download(false);
+            }}>
             Download
           </Button>
         </div>
@@ -700,6 +722,10 @@ export function VideoApp() {
             playing={playing}
             player={playerRef}
             markers={markers}
+            cuts={cuts}
+            onCutsChange={setCuts}
+            joins={joinsOnTimeline}
+            onJoinsClick={() => setSideTab('cut')}
             onExport={() => setExportOpen(true)}
             tracks={advanced || audioClips.length > 0 ? (
               <>
@@ -720,21 +746,27 @@ export function VideoApp() {
 
         <aside className={styles.side}>
           <div className={styles.sideTabs} role="tablist" aria-label="Recording tools">
-            {/* With the Advanced editor, Privacy is in the Annotate rail on the left (keeps these on one row). */}
+            {/* Icons in one row; the open tab also shows its name, every tab names itself on hover. */}
             {([
-              ['details', 'Details', 0],
-              ...(advanced ? [['overlays', 'Annotations', overlays.length] as const] : []),
-              ['chapters', 'Chapters', markers.length],
-              ...(!advanced ? [['privacy', 'Privacy', regions.length] as const] : []),
-              ['audio', 'Audio', audioClips.length],
-              ['cut', 'Cut & join', cuts.length + joins.length],
+              ['details', 'Details', 0, <Info key="i" size={16} />],
+              ...(advanced ? [['overlays', 'Annotations', overlays.length, <Pencil key="i" size={16} />] as const] : []),
+              ['chapters', 'Chapters', markers.length, <ListOrdered key="i" size={16} />],
+              ...(!advanced ? [['privacy', 'Privacy', regions.length, <EyeOff key="i" size={16} />] as const] : []),
+              ['audio', 'Audio', audioClips.length, <Music key="i" size={16} />],
+              ['cut', 'Cut & join', cuts.length + joins.length, <Scissors key="i" size={16} />],
               // Steps of the recording's flow plus the frames added by hand.
-              ['frames', 'Frames', flowSteps + frameCount],
-            ] as const).map(([id, label, count]) => (
-              <button key={id} type="button" role="tab" aria-selected={sideTab === id} aria-label={count ? `${label} (${count})` : label} className={`${styles.sideTab} ${sideTab === id ? styles.sideTabOn : ''}`} onClick={() => setSideTab(id)}>
-                {label}
-                {count > 0 && <span className={styles.sideTabCount}>{count}</span>}
-              </button>
+              ['frames', 'Frames', flowSteps + frameCount, <Images key="i" size={16} />],
+            ] as const).map(([id, label, count, icon]) => (
+              <Tooltip key={id} content={count ? `${label} (${count})` : label}>
+                <button type="button" role="tab" aria-selected={sideTab === id} aria-label={count ? `${label} (${count})` : label} className={`${styles.sideTab} ${sideTab === id ? styles.sideTabOn : ''}`} onClick={() => setSideTab(id)}>
+                  <span className={styles.sideTabIcon}>
+                    {icon}
+                    {count > 0 && sideTab !== id && <span className={styles.sideTabCount}>{count > 99 ? '99+' : count}</span>}
+                  </span>
+                  {sideTab === id && <span className={styles.sideTabLabel}>{label}</span>}
+                  {count > 0 && sideTab === id && <span className={styles.sideTabCountInline}>{count > 99 ? '99+' : count}</span>}
+                </button>
+              </Tooltip>
             ))}
           </div>
           {/* Only the content scrolls: the tab bar above always stays visible. */}
@@ -869,7 +901,8 @@ export function VideoApp() {
         watermark={videoWatermark}
         hardwareAcceleration={settings?.advanced.hardwareAcceleration ?? 'auto'}
         open={exportOpen}
-        onClose={() => setExportOpen(false)}
+        autoDownload={autoDownload}
+        onClose={() => { setExportOpen(false); setAutoDownload(false); }}
         source={blob}
         record={record}
         hasAudio={hasAudio}
@@ -940,6 +973,7 @@ interface ExportProps {
   sourceVolume: number;
   cuts: CutRange[];
   joins: JoinClip[];
+  autoDownload?: boolean;
   markers: Marker[];
   redactions: VideoRedaction[];
   trim: TrimRange | null;
@@ -952,10 +986,11 @@ type QualityChoice = 'original' | VideoQuality;
 /** Sound of the export: as recorded, the recording with the added audio, only the added audio, or none. */
 type AudioChoice = 'keep' | 'mix' | 'added' | 'remove';
 
-function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, audioClips, sourceVolume, cuts, joins, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
+function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, audioClips, sourceVolume, cuts, joins, autoDownload, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
   const toast = useToast();
   const sourceContainer: VideoContainer = record.mimeType.includes('mp4') ? 'mp4' : 'webm';
-  const [container, setContainer] = useState<VideoContainer>(sourceContainer === 'webm' ? 'mp4' : 'webm');
+  const [chosenContainer, setContainer] = useState<VideoContainer>(sourceContainer === 'webm' ? 'mp4' : 'webm');
+  const container = chosenContainer;
   const [useTrim, setUseTrim] = useState(Boolean(trim));
   const added = audibleClips(audioClips).length;
   const [picked, setAudioChoice] = useState<AudioChoice | null>(null);
@@ -989,7 +1024,19 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
     if (open) setUseTrim(Boolean(trim));
   }, [open, trim]);
 
-  async function run(keepInHistory: boolean) {
+  // Download from the top bar with edits: start at once, in the recording's own format.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!open) { autoStarted.current = false; return; }
+    if (autoDownload && !autoStarted.current && !working) {
+      autoStarted.current = true;
+      void run(false, sourceContainer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, autoDownload]);
+
+  async function run(keepInHistory: boolean, as?: VideoContainer) {
+    const container = as ?? chosenContainer;
     setWorking(true);
     setProgress(0);
     setPhase('encoding');
@@ -1038,9 +1085,9 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
             width: out.width || record.width,
             height: out.height || record.height,
             fps: frameRate || record.fps,
-            durationMs: Math.round((((range ? range.end - range.start : duration) || (record.durationMs ?? 0) / 1000)
-              - (cutJoinOn ? cutSeconds(cuts, range?.start ?? 0, range?.end ?? duration) : 0)
-              + (cutJoinOn ? joins.reduce((sum, j) => sum + j.durationSec, 0) : 0)) * 1000),
+            durationMs: Math.round((cutJoinOn
+              ? sequenceLength(cuts, range?.start ?? 0, range?.end ?? duration, joins)
+              : ((range ? range.end - range.start : duration) || (record.durationMs ?? 0) / 1000)) * 1000),
             videoCodec: container === 'mp4' ? 'MP4' : 'WebM',
             audio: !keepAudio ? { microphone: false, system: false }
               : audioChoice === 'keep' ? record.audio
@@ -1106,14 +1153,15 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
 
         <ChoiceSection title="Range" icon={<Scissors size={14} aria-hidden />}>
           <ChoiceCards label="Range" value={useTrim ? 'trim' : 'full'} onChange={(v) => setUseTrim(v === 'trim')} options={[
-            { value: 'full', label: 'Full recording', hint: duration ? formatDuration(duration * 1000) : 'From start to end' },
-            { value: 'trim', label: trim ? `Trimmed (${formatDuration((trim.end - trim.start) * 1000)})` : 'Trimmed', hint: trim ? 'The part you kept' : 'Trim it first', disabled: !trim },
+            // With Cut & join on, each choice shows the length of the whole exported video.
+            { value: 'full', label: cutJoinOn && joins.length ? 'Full recording + joined' : 'Full recording', hint: duration ? formatDuration((cutJoinOn ? sequenceLength(cuts, 0, duration, joins) : duration) * 1000) + (cutJoinOn ? ' in total' : '') : 'From start to end' },
+            { value: 'trim', label: trim ? `Trimmed (${formatDuration((cutJoinOn ? sequenceLength(cuts, trim.start, trim.end, joins) : trim.end - trim.start) * 1000)}${cutJoinOn ? ' total' : ''})` : 'Trimmed', hint: trim ? 'The part you kept' : 'Trim it first', disabled: !trim },
           ]} />
           {useTrim && trim && <Checkbox checked={precise} onChange={setPrecise} label="Frame-accurate cut" description="Re-encodes so the cut lands exactly on your start time (slower)." />}
           {(cuts.length > 0 || joins.length > 0) && (
             <Checkbox checked={applyCutJoin} onChange={setApplyCutJoin}
               label={[cuts.length ? `Cut out ${cuts.length} part${cuts.length > 1 ? 's' : ''}` : '', joins.length ? `join ${joins.length} video${joins.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and ').replace(/^j/, 'J')}
-              description="From the Cut & join tab. The video is re-encoded (slower); chapters are not written when parts are cut or joined." />
+              description={`New length ${formatDuration(sequenceLength(cuts, useTrim && trim ? trim.start : 0, useTrim && trim ? trim.end : duration, joins) * 1000)}. From the Cut & join tab; the video is re-encoded (slower) and chapters are not written.`} />
           )}
         </ChoiceSection>
 

@@ -12,7 +12,7 @@ import { encodeProgress, ENCODE_SHARE, type ExportStage } from './export-progres
 import type { Watermark } from '@/editor/types';
 import { AppError } from '@/shared/utils/errors';
 import { scaledSize } from './video-size';
-import { joinParts, keptRanges, type JoinClip, type TimeRange } from './join-service';
+import { clipCuts, joinParts, keptRanges, recordingCuts, type JoinClip, type TimeRange } from './join-service';
 
 export { RESOLUTIONS, scaledSize } from './video-size';
 
@@ -47,7 +47,7 @@ export interface ExportOptions {
   /** Added audio (uploaded files, voice-overs) mixed with the recording's sound, and that sound's volume. */
   audioMix?: AudioMix | null;
   /** Parts cut out of the middle (seconds on the recording's timeline); the rest is joined up. */
-  cuts?: TimeRange[];
+  cuts?: Array<TimeRange & { clipId?: string }>;
   /** Other videos joined before or after the recording. */
   joins?: JoinClip[];
 }
@@ -248,13 +248,16 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
     const track = await main.getPrimaryVideoTrack();
     const width = track?.displayWidth || 1280;
     const height = track?.displayHeight || 720;
-    const cuts = (options.cuts ?? []).map((c) => ({ start: c.start - trimStart, end: c.end - trimStart }));
+    const all = options.cuts ?? [];
+    const cuts = recordingCuts(all).map((c) => ({ start: c.start - trimStart, end: c.end - trimStart }));
+    // Cuts in a joined video are in that video's own time.
+    const ranges = (j: JoinClip) => keptRanges(clipCuts(all, j.id), 0, j.durationSec);
     const joins = options.joins ?? [];
     try {
       blob = await joinParts([
-        ...joins.filter((j) => j.position === 'before').map((j) => ({ blob: j.file })),
+        ...joins.filter((j) => j.position === 'before').map((j) => ({ blob: j.file, ranges: ranges(j) })),
         { blob, ranges: keptRanges(cuts, 0, mainSec) },
-        ...joins.filter((j) => j.position === 'after').map((j) => ({ blob: j.file })),
+        ...joins.filter((j) => j.position === 'after').map((j) => ({ blob: j.file, ranges: ranges(j) })),
       ], {
         container: options.container,
         width,

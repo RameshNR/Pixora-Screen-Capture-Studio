@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  ChevronLeft, ChevronRight, ClipboardCopy, Film, Download, EyeOff, Flag, Pause, Play, PlayCircle, Plus, ScanSearch, Scissors, SkipBack, SkipForward, Trash2,
-} from 'lucide-react';
+import { useEffect, useRef, useState, useMemo } from 'react';
+import {ChevronLeft, ChevronRight, ClipboardCopy, Film, Download, EyeOff, Flag, Pause, Play, PlayCircle, Plus, ScanSearch, Scissors, SkipBack, SkipForward, Trash2, X, Clapperboard } from 'lucide-react';
 import type { Marker, RelativeRect, VideoRedaction } from '@/shared/types';
 import { Button, IconButton } from '@/shared/components/Button';
 import { ColorSwatches, RadioGroup, Slider, TextField } from '@/shared/components/FormControls';
 import { SensitiveDialog } from '@/shared/components/SensitiveDialog';
 import { formatMediaTime } from '@/shared/utils/format';
 import { createId } from '@/shared/utils/misc';
+import { cutSeconds, fitCut, type CutRange, type JoinClip } from '../services/join-service';
 import { chapterRange, chaptersText, chaptersVtt } from '../services/chapters';
 import { activeRedactions } from '../services/redaction';
 import type { SensitiveMatch } from '@/screenshot/services/sensitive-detect';
@@ -78,6 +77,16 @@ function useFilmstrip(src: string, duration: number, count = 12): string[] {
   return frames;
 }
 
+/** Filmstrip of one part of the timeline (none for a part that has no video yet). */
+function SegmentFrames({ src, duration, count }: { src?: string; duration: number; count: number }) {
+  const frames = useFilmstrip(src ?? '', src ? duration : 0, count);
+  return (
+    <div className={styles.frames} style={{ gridTemplateColumns: `repeat(${count}, 1fr)` }}>
+      {Array.from({ length: count }, (_, i) => (frames[i] ? <img key={i} src={frames[i]} alt="" draggable={false} /> : <span key={i} className={styles.framePh} />))}
+    </div>
+  );
+}
+
 /* -------------------------------- trim editor ------------------------------- */
 interface TrimProps {
   src: string;
@@ -91,19 +100,64 @@ interface TrimProps {
   onExport: () => void;
   /** Annotation tracks under the ruler (Advanced Video Editor). */
   tracks?: React.ReactNode;
+  /** Parts cut out in Cut & join: shown struck through on the strip. */
+  cuts?: CutRange[];
+  /** Set: parts can be cut by dragging across the strip, and removed from it. */
+  onCutsChange?: (cuts: CutRange[]) => void;
+  /** Videos joined before / after the recording (Cut & join): shown in order under the timeline. */
+  joins?: Array<Pick<JoinClip, 'id' | 'name' | 'durationSec' | 'position'> & { url?: string }>;
+  /** Opens Cut & join (clicking a joined video on the timeline). */
+  onJoinsClick?: () => void;
 }
 
 /** Visual trimming: filmstrip timeline, draggable start / end, precise times, preview and export. */
-export function TrimEditor({ src, duration, trim, onTrim, time, playing, player, markers, onExport, tracks }: TrimProps) {
-  const frames = useFilmstrip(src, duration);
+export function TrimEditor({ src, duration, trim, onTrim, time, playing, player, markers, onExport, tracks, cuts = [], onCutsChange, joins = [], onJoinsClick }: TrimProps) {
+  /** Cut mode: dragging across the strip marks a part to cut out (instead of moving the playhead). */
+  const [cutMode, setCutMode] = useState(false);
+  const [draft, setDraft] = useState<{ a: number; b: number } | null>(null);
+  const [draftSeg, setDraftSeg] = useState<string | undefined>(undefined);
+  /** Playhead inside a joined video (set by clicking it on the timeline). */
+  const [joinHead, setJoinHead] = useState<{ clipId: string; t: number } | null>(null);
+  useEffect(() => { if (playing) setJoinHead(null); }, [playing]);
+  const cutsRef = useRef(cuts);
+  cutsRef.current = cuts;
+  useEffect(() => {
+    if (!cutMode) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setCutMode(false); setDraft(null); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cutMode]);
   const stripRef = useRef<HTMLDivElement>(null);
   const range = trim ?? { start: 0, end: duration };
-  const pct = (t: number) => `${duration ? (t / duration) * 100 : 0}%`;
-  const posToTime = (clientX: number) => {
+  // The strip shows the whole exported video: joined videos before, this recording, joined videos after.
+  const segments = useMemo(() => {
+    const list: Array<{ id: string; clipId?: string; name: string; src?: string; offset: number; dur: number }> = [];
+    let at = 0;
+    const add = (j: { id: string; name: string; durationSec: number; url?: string }, clipId?: string) => {
+      list.push({ id: j.id, clipId, name: j.name, src: j.url, offset: at, dur: Math.max(0.1, j.durationSec) });
+      at += Math.max(0.1, j.durationSec);
+    };
+    joins.filter((j) => j.position === 'before').forEach((j) => add(j, j.id));
+    add({ id: 'main', name: 'This recording', durationSec: duration, url: src });
+    joins.filter((j) => j.position === 'after').forEach((j) => add(j, j.id));
+    return list;
+  }, [joins, duration, src]);
+  const total = segments.reduce((sum, g) => sum + g.dur, 0) || duration;
+  const mainSeg = segments.find((g) => !g.clipId)!;
+  const segOf = (clipId?: string) => segments.find((g) => g.clipId === clipId) ?? mainSeg;
+  const gpct = (g: number) => `${total ? (g / total) * 100 : 0}%`;
+  /** Position of a time in this recording. */
+  const pct = (t: number) => gpct(mainSeg.offset + t);
+  /** Position of a time in a part (the recording or a joined video). */
+  const cpct = (clipId: string | undefined, t: number) => gpct(segOf(clipId).offset + t);
+  const posToGlobal = (clientX: number) => {
     const r = stripRef.current?.getBoundingClientRect();
-    if (!r || !duration) return 0;
-    return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * duration;
+    if (!r || !total) return 0;
+    return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * total;
   };
+  /** Time in this recording under the pointer (clamped to it). */
+  const posToTime = (clientX: number) => Math.max(0, Math.min(duration, posToGlobal(clientX) - mainSeg.offset));
+  const lengthOf = (clipId?: string) => (clipId ? segOf(clipId).dur : duration);
   const MIN = 0.1;
   const setStart = (t: number) => onTrim({ start: Math.max(0, Math.min(t, range.end - MIN)), end: range.end });
   const setEnd = (t: number) => onTrim({ start: range.start, end: Math.min(duration, Math.max(t, range.start + MIN)) });
@@ -112,11 +166,43 @@ export function TrimEditor({ src, duration, trim, onTrim, time, playing, player,
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (kind === 'seek' && cutMode && onCutsChange) {
+      const seg = segments.find((g) => { const x = posToGlobal(e.clientX); return x >= g.offset && x <= g.offset + g.dur; }) ?? mainSeg;
+      const local = (x: number) => Math.max(0, Math.min(seg.dur, posToGlobal(x) - seg.offset));
+      const a = local(e.clientX);
+      let b = a;
+      setDraftSeg(seg.clipId);
+      setDraft({ a, b });
+      const move = (ev: PointerEvent) => { b = local(ev.clientX); setDraft({ a, b }); if (!seg.clipId) player.current?.seek(b); };
+      const up = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        setDraft(null);
+        const start = Math.min(a, b);
+        const end = Math.max(a, b);
+        if (end - start < MIN) return;
+        if (end - start >= seg.dur - MIN) return;
+        const fitted = fitCut(cutsRef.current, { id: createId('c_'), start, end, ...(seg.clipId ? { clipId: seg.clipId } : {}) } as CutRange, seg.dur, { start: a, end: a });
+        if (!fitted) return;
+        onCutsChange([...cutsRef.current, fitted]);
+        setCutMode(false);
+        if (!seg.clipId) player.current?.seek(Math.max(0, start - 1));
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      return;
+    }
     const apply = (x: number) => {
       const t = posToTime(x);
       if (kind === 'start') { setStart(t); player.current?.seek(t); }
       else if (kind === 'end') { setEnd(t); player.current?.seek(t); }
-      else player.current?.seek(t);
+      else {
+        // In a joined video the playhead stays there (the player plays only the recording).
+        const gx = posToGlobal(x);
+        const seg = segments.find((g) => g.clipId && gx >= g.offset && gx <= g.offset + g.dur);
+        if (seg) { setJoinHead({ clipId: seg.clipId!, t: gx - seg.offset }); player.current?.pause?.(); }
+        else { setJoinHead(null); player.current?.seek(t); }
+      }
     };
     apply(e.clientX);
     const move = (ev: PointerEvent) => apply(ev.clientX);
@@ -128,30 +214,159 @@ export function TrimEditor({ src, duration, trim, onTrim, time, playing, player,
     window.addEventListener('pointerup', up);
   };
 
+  /** Drags one edge of a cut on the strip (the video follows, to see where it lands). */
+  const dragCutEdge = (cut: CutRange, edge: 'start' | 'end') => (e: React.PointerEvent) => {
+    if (!onCutsChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    let current = cut;
+    const seg = segOf(cut.clipId);
+    const apply = (x: number) => {
+      const t = posToGlobal(x) - seg.offset;
+      const next = edge === 'start'
+        ? { ...current, start: Math.max(0, Math.min(t, current.end - MIN)) }
+        : { ...current, end: Math.min(seg.dur, Math.max(t, current.start + MIN)) };
+      const fitted = fitCut(cutsRef.current, next, seg.dur, cut);
+      if (!fitted) return;
+      onCutsChange(cutsRef.current.map((c) => (c.id === current.id ? fitted : c)));
+      current = fitted;
+      if (!cut.clipId) player.current?.seek(edge === 'start' ? next.start : next.end);
+    };
+    const move = (ev: PointerEvent) => apply(ev.clientX);
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  /** The cut the playhead is in, if any (the Cut here button is hidden there). */
+  const headClip = joinHead && segments.some((g) => g.clipId === joinHead.clipId) ? joinHead.clipId : undefined;
+  const headT = headClip ? joinHead!.t : time;
+  const headPct = cpct(headClip, headT);
+  const inCut = cuts.some((c) => c.clipId === headClip && headT >= c.start && headT < c.end);
+  const cutHere = () => {
+    if (!onCutsChange || inCut) return;
+    const len = lengthOf(headClip);
+    const next = cuts.filter((c) => c.clipId === headClip && c.start > headT).sort((a, b) => a.start - b.start)[0];
+    const end = Math.min(len, headT + 2, next ? next.start : Infinity);
+    if (end - headT < MIN) return;
+    const fitted = fitCut(cuts, { id: createId('c_'), start: headT, end, ...(headClip ? { clipId: headClip } : {}) } as CutRange, len);
+    if (fitted) onCutsChange([...cuts, fitted]);
+  };
+  /** Trim of a joined video: kept as a cut from its start / to its end. */
+  const trimOf = (clipId: string) => {
+    const len = lengthOf(clipId);
+    return { start: cuts.find((c) => c.id === `trimS:${clipId}`)?.end ?? 0, end: cuts.find((c) => c.id === `trimE:${clipId}`)?.start ?? len };
+  };
+  const setJoinTrim = (clipId: string, edge: 'start' | 'end', t: number) => {
+    if (!onCutsChange) return;
+    const len = lengthOf(clipId);
+    const cur = trimOf(clipId);
+    const v = edge === 'start' ? Math.max(0, Math.min(t, cur.end - MIN)) : Math.min(len, Math.max(t, cur.start + MIN));
+    const id = edge === 'start' ? `trimS:${clipId}` : `trimE:${clipId}`;
+    const rest = cutsRef.current.filter((c) => c.id !== id);
+    const empty = edge === 'start' ? v < 0.05 : v > len - 0.05;
+    const old = cutsRef.current.find((c) => c.id === id);
+    const want: CutRange = edge === 'start' ? { id, clipId, start: 0, end: v } : { id, clipId, start: v, end: len };
+    const fitted = empty ? null : fitCut(cutsRef.current, want, len, old ?? { start: edge === 'start' ? 0 : len - 1e-3, end: edge === 'start' ? 1e-3 : len });
+    if (!empty && !fitted) return;
+    onCutsChange(empty ? rest : [...rest, fitted!]);
+    setJoinHead({ clipId, t: v });
+  };
+  const dragJoinTrim = (clipId: string, edge: 'start' | 'end') => (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const seg = segOf(clipId);
+    const apply = (x: number) => setJoinTrim(clipId, edge, posToGlobal(x) - seg.offset);
+    const move = (ev: PointerEvent) => apply(ev.clientX);
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   return (
     <section className={styles.trim} aria-label="Trim">
-      <h2 className={styles.trimTitle}><Film size={16} /> Timeline</h2>
+      <h2 className={styles.trimTitle}><Film size={16} /> Timeline
+        {joins.length > 0 && <span className={styles.trimTotal}>Total {formatPrecise(total - cutSeconds(cuts.filter((c) => !c.clipId), 0, duration) - joins.reduce((sum, j) => sum + cutSeconds(cuts.filter((c) => c.clipId === j.id), 0, j.durationSec), 0))} · {joins.length + 1} parts</span>}
+      </h2>
+      <div className={styles.videoTrack}>
+      <span className={styles.trackTag}><Film size={14} /> Video</span>
       <div className={styles.stripWrap}>
+      <div className={styles.ruler} aria-hidden>
+        {rulerDots(total).map((d) => (d.label
+          ? <span key={d.t} className={styles.rulerTick} style={{ left: gpct(d.t) }}>{formatTick(d.t)}</span>
+          : <i key={d.t} className={styles.rulerDot} style={{ left: gpct(d.t) }} />))}
+        <b className={styles.headTime} style={{ left: `clamp(34px, ${headPct}, calc(100% - 34px))` }}>{formatPrecise(segOf(headClip).offset + headT).replace(/^0:/, '')}</b>
+      </div>
       <span className={styles.handleLabel} style={{ left: `clamp(30px, ${pct(range.start)}, calc(100% - 30px))` }}>{formatPrecise(range.start)}</span>
       <span className={styles.handleLabel} style={{ left: `clamp(30px, ${pct(range.end)}, calc(100% - 30px))`, opacity: Math.abs(range.end - range.start) < duration * 0.12 ? 0 : 1 }}>{formatPrecise(range.end)}</span>
-      <div className={styles.strip} ref={stripRef} onPointerDown={drag('seek')} role="slider" aria-label="Timeline" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)} tabIndex={0}>
-        <div className={styles.frames}>
-          {Array.from({ length: 12 }, (_, i) => (frames[i] ? <img key={i} src={frames[i]} alt="" draggable={false} /> : <span key={i} className={styles.framePh} />))}
-        </div>
-        <div className={styles.dim} style={{ left: 0, width: pct(range.start) }} />
-        <div className={styles.dim} style={{ left: pct(range.end), right: 0 }} />
+      {onCutsChange && !cutMode && !inCut && duration > 0 && (
+        <button type="button" className={styles.cutHere} style={{ left: `clamp(40px, ${headPct}, calc(100% - 40px))` }} onClick={cutHere}
+          title="Cut 2 seconds from the playhead; drag the red block's edges to adjust">
+          <Scissors size={11} /> Cut here
+        </button>
+      )}
+      <div className={`${styles.strip} ${cutMode ? styles.stripCutting : ''}`} ref={stripRef} onPointerDown={drag('seek')} role="slider" aria-label="Timeline" aria-valuemin={0} aria-valuemax={Math.round(total)} aria-valuenow={Math.round(time)} tabIndex={0}>
+        {segments.map((g) => (
+          <div key={g.id} className={`${styles.segment} ${g.clipId ? styles.segmentJoin : ''}`} style={{ left: `calc(${gpct(g.offset)} + ${g.offset ? 3 : 0}px)`, width: `calc(${gpct(g.dur)} - ${g.offset ? 3 : 0}px - ${g.offset + g.dur < total - 1e-6 ? 3 : 0}px)` }}>
+            <SegmentFrames src={g.src} duration={g.dur} count={Math.max(1, Math.round((12 * g.dur) / total))} />
+            <em className={styles.segmentLen}>{formatTick(Math.round(g.dur * 10) / 10)}</em>
+            {g.clipId && <span className={styles.segmentName} title={g.name} onPointerDown={(e) => e.stopPropagation()} onClick={onJoinsClick}><Clapperboard size={11} /> {g.name}</span>}
+          </div>
+        ))}
+        <div className={styles.dim} style={{ left: pct(0), width: `calc(${pct(range.start)} - ${pct(0)})` }} />
+        <div className={styles.dim} style={{ left: pct(range.end), width: `calc(${pct(duration)} - ${pct(range.end)})` }} />
         <div className={styles.sel} style={{ left: pct(range.start), width: `calc(${pct(range.end)} - ${pct(range.start)})` }} />
+        {cuts.filter((c) => !c.id.startsWith('trim')).map((c, i) => (
+          <div key={c.id ?? i} className={styles.cut} style={{ left: cpct(c.clipId, c.start), width: `calc(${cpct(c.clipId, c.end)} - ${cpct(c.clipId, c.start)})` }} title={`Cut out: ${formatPrecise(c.start)} – ${formatPrecise(c.end)}`}>
+            {onCutsChange && (
+              <>
+                <span className={`${styles.cutEdge} ${styles.cutEdgeStart}`} role="slider" aria-label="Cut start" aria-valuenow={Math.round(c.start * 10) / 10} tabIndex={0} title="Drag to change where the cut starts"
+                  onPointerDown={dragCutEdge(c, 'start')}
+                  onKeyDown={(e) => { const d = e.key === 'ArrowLeft' ? -0.1 : e.key === 'ArrowRight' ? 0.1 : 0; if (d) { const f = fitCut(cuts, { ...c, start: Math.max(0, Math.min(c.start + d, c.end - MIN)) }, lengthOf(c.clipId), c); if (f) onCutsChange(cuts.map((x) => (x.id === c.id ? f : x))); } }} />
+                <span className={`${styles.cutEdge} ${styles.cutEdgeEnd}`} role="slider" aria-label="Cut end" aria-valuenow={Math.round(c.end * 10) / 10} tabIndex={0} title="Drag to change where the cut ends"
+                  onPointerDown={dragCutEdge(c, 'end')}
+                  onKeyDown={(e) => { const d = e.key === 'ArrowLeft' ? -0.1 : e.key === 'ArrowRight' ? 0.1 : 0; if (d) { const f = fitCut(cuts, { ...c, end: Math.min(lengthOf(c.clipId), Math.max(c.end + d, c.start + MIN)) }, lengthOf(c.clipId), c); if (f) onCutsChange(cuts.map((x) => (x.id === c.id ? f : x))); } }} />
+              </>
+            )}
+            {onCutsChange ? (
+              <button type="button" className={styles.cutRemove} aria-label={`Undo the cut ${formatPrecise(c.start)} – ${formatPrecise(c.end)}`} title="Undo this cut"
+                onPointerDown={(e) => e.stopPropagation()} onClick={() => onCutsChange(cuts.filter((x) => x !== c))}>
+                <X size={11} />
+              </button>
+            ) : <Scissors size={12} aria-hidden />}
+          </div>
+        ))}
+        {draft && (
+          <div className={`${styles.cut} ${styles.cutDraft}`} style={{ left: cpct(draftSeg, Math.min(draft.a, draft.b)), width: `calc(${cpct(draftSeg, Math.max(draft.a, draft.b))} - ${cpct(draftSeg, Math.min(draft.a, draft.b))})` }}>
+            <span className={styles.cutDraftLabel}>{formatPrecise(Math.abs(draft.b - draft.a))}</span>
+          </div>
+        )}
         {markers.map((m) => <span key={m.id} className={styles.mark} style={{ left: pct(m.timeMs / 1000) }} title={m.name} />)}
         <div className={styles.handle} style={{ left: pct(range.start) }} onPointerDown={drag('start')} role="slider" aria-label="Trim start" aria-valuenow={Math.round(range.start * 10) / 10} tabIndex={0}
           onKeyDown={(e) => { if (e.key === 'ArrowLeft') setStart(range.start - 0.1); if (e.key === 'ArrowRight') setStart(range.start + 0.1); }} />
         <div className={`${styles.handle} ${styles.handleEnd}`} style={{ left: pct(range.end) }} onPointerDown={drag('end')} role="slider" aria-label="Trim end" aria-valuenow={Math.round(range.end * 10) / 10} tabIndex={0}
           onKeyDown={(e) => { if (e.key === 'ArrowLeft') setEnd(range.end - 0.1); if (e.key === 'ArrowRight') setEnd(range.end + 0.1); }} />
-        <div className={styles.head} style={{ left: pct(time) }} />
+        <div className={styles.head} style={{ left: headPct }} />
+        {segments.filter((g) => g.clipId && onCutsChange).map((g) => {
+          const tr = trimOf(g.clipId!);
+          return (
+            <span key={`t${g.id}`}>
+              <div className={styles.dim} style={{ left: cpct(g.clipId, 0), width: `calc(${cpct(g.clipId, tr.start)} - ${cpct(g.clipId, 0)})` }} />
+              <div className={styles.dim} style={{ left: cpct(g.clipId, tr.end), width: `calc(${cpct(g.clipId, g.dur)} - ${cpct(g.clipId, tr.end)})` }} />
+              <div className={`${styles.handle} ${styles.handleJoin}`} style={{ left: cpct(g.clipId, tr.start) }} onPointerDown={dragJoinTrim(g.clipId!, 'start')} role="slider" aria-label={`Trim start of ${g.name}`} tabIndex={0}
+                title={`Drag to trim the start of ${g.name}`}
+                onKeyDown={(e) => { if (e.key === 'ArrowLeft') setJoinTrim(g.clipId!, 'start', tr.start - 0.1); if (e.key === 'ArrowRight') setJoinTrim(g.clipId!, 'start', tr.start + 0.1); }} />
+              <div className={`${styles.handle} ${styles.handleEnd} ${styles.handleJoin}`} style={{ left: cpct(g.clipId, tr.end) }} onPointerDown={dragJoinTrim(g.clipId!, 'end')} role="slider" aria-label={`Trim end of ${g.name}`} tabIndex={0}
+                title={`Drag to trim the end of ${g.name}`}
+                onKeyDown={(e) => { if (e.key === 'ArrowLeft') setJoinTrim(g.clipId!, 'end', tr.end - 0.1); if (e.key === 'ArrowRight') setJoinTrim(g.clipId!, 'end', tr.end + 0.1); }} />
+            </span>
+          );
+        })}
       </div>
-      <div className={styles.ruler} aria-hidden>
-        {rulerTicks(duration).map((t) => (
-          <span key={t} style={{ left: pct(t) }}>{formatTick(t)}</span>
-        ))}
       </div>
       </div>
       {tracks}
@@ -173,6 +388,10 @@ export function TrimEditor({ src, duration, trim, onTrim, time, playing, player,
             <IconButton label={playing ? 'Pause' : 'Play'} icon={playing ? <Pause size={16} /> : <Play size={16} />} onClick={() => player.current?.toggle()} />
             <IconButton label="Forward 1 s" icon={<SkipForward size={16} />} onClick={() => player.current?.seek(time + 1)} />
           </div>
+          {onCutsChange && (
+            <IconButton label={cutMode ? 'Stop cutting (Esc)' : 'Cut out a part: drag across the timeline'} icon={<Scissors size={16} />} active={cutMode}
+              onClick={() => { setCutMode((on) => !on); setDraft(null); }} />
+          )}
           <Button size="sm" icon={<PlayCircle size={15} />} disabled={!trim} onClick={() => player.current?.previewRange()}>
             Preview selection
           </Button>
@@ -184,12 +403,26 @@ export function TrimEditor({ src, duration, trim, onTrim, time, playing, player,
           </Button>
         </div>
       </div>
+      {cutMode && <p className={`${styles.hint} ${styles.cutHint}`} role="status"><Scissors size={13} /> Drag across the timeline over the part to cut out. Esc to stop.</p>}
       <p className={styles.hint}>Drag the yellow handles at both ends of the timeline (or type exact times) to choose the part to keep. The original recording is never changed; turn on “Frame-accurate cut” when exporting for cuts between key frames.</p>
     </section>
   );
 }
 
 /** Ruler ticks: a round step giving about ten labels across the timeline. */
+/** Ruler marks: labelled ticks with small dots between them. */
+function rulerDots(duration: number): Array<{ t: number; label: boolean }> {
+  const ticks = rulerTicks(duration);
+  if (ticks.length < 2) return ticks.map((t) => ({ t, label: true }));
+  const step = ticks[1]! - ticks[0]!;
+  const out: Array<{ t: number; label: boolean }> = [];
+  for (const t of ticks) {
+    out.push({ t, label: true });
+    for (let k = 1; k < 4; k++) if (t + (step * k) / 4 < duration) out.push({ t: t + (step * k) / 4, label: false });
+  }
+  return out;
+}
+
 export function rulerTicks(duration: number): number[] {
   if (!(duration > 0)) return [];
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];

@@ -110,7 +110,7 @@ export const RAIL_TOOLS: Array<{ tool: Tool; label: string; icon: ReactNode; isN
   { tool: 'text', label: 'Text', icon: <Type size={17} /> },
   { tool: 'rect', label: 'Shapes', icon: <Shapes size={17} /> },
   { tool: 'arrow', label: 'Arrows', icon: <ArrowUpRight size={17} /> },
-  { tool: 'callout', label: 'Callout', icon: <MessageSquareText size={17} />, isNew: true },
+  { tool: 'callout', label: 'Callout', icon: <MessageSquareText size={17} /> },
   { tool: 'highlighter', label: 'Highlight', icon: <Highlighter size={17} /> },
   { tool: 'blur', label: 'Blur', icon: <Droplet size={17} /> },
   { tool: 'pixelate', label: 'Pixelate', icon: <Grid3x3 size={17} /> },

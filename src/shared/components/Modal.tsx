@@ -20,6 +20,10 @@ interface ModalProps {
 export function Modal({ open, title, onClose, children, footer, width = 440, tone = 'light', draggable = false }: ModalProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  // The latest onClose, so a parent that re-renders (an export's progress) doesn't re-run the
+  // focus effect below: that moved focus to the first field and scrolled the dialog to the top.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (open) setOffset({ x: 0, y: 0 });
   }, [open]);
@@ -58,7 +62,7 @@ export function Modal({ open, title, onClose, children, footer, width = 440, ton
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -70,7 +74,7 @@ export function Modal({ open, title, onClose, children, footer, width = 440, ton
         previous.addEventListener('blur', () => previous.removeAttribute('data-quiet-focus'), { once: true });
       }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return createPortal(

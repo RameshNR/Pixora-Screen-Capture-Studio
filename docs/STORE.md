@@ -46,6 +46,12 @@ Before every submission:
 > Pixora is a complete screen capture studio that works entirely on your computer — no account, no
 > uploads, no tracking.
 >
+> NEW IN 1.1.7
+> • Video editor: cut parts out of the middle of a recording, right on the timeline
+> • Join other videos — from your computer or a link — before or after a recording, and trim or cut them too
+> • One timeline for the whole video, with the total length; cuts, joined videos and added audio are saved with the recording
+> • The popup turns off what a page can't do (Chrome's own pages: Visible part only)
+>
 > NEW IN 1.1.6
 > • Screen and window recordings: Chrome's "sharing your screen" bar is taken out, with the real page put back under it — also while you scroll
 > • Your drawings are kept as you work: after a reload or a closed tab they come back, still editable
@@ -168,7 +174,7 @@ product. Don't put personal data (emails, names, accounts) in them.
 | `alarms` | Start scheduled recordings and run the automatic clean-up of old captures. |
 | `clipboardWrite` | Copy screenshots and recognised text to the clipboard when the user clicks Copy. |
 | `contextMenus` | Adds a "Pixora – Screen Capture Studio" entry to the right-click menu of web pages, so the user can annotate a picture they right-clicked, start a capture (visible part, full page, selected area, delayed, with text, screen or window) or a recording (tab, area, screen or window, camera) and open Pixora's pages from there. The menu reads nothing from the page; a click only grants access to that tab, like the toolbar icon. |
-| Optional host access `<all_urls>` | Never required. Asked only for something the user starts: (1) a Flow Capture that follows the user to other pages and sites; (2) a recording with click highlights (or key combinations / cursor effects), so the highlights are added again to each page the user opens while recording, including embedded frames; (3) "Add image › From a web address" — access to that one site only, to read the picture the user asked for; (4) a screen or window recording, to take Chrome's picture of the page in front (`captureVisibleTab`) and put back the part hidden by Chrome's "… is sharing your screen" bar in the recording (declined, that spot is filled from its surroundings). Declining keeps everything else working. |
+| Optional host access `<all_urls>` | Never required. Asked only for something the user starts: (1) a Flow Capture that follows the user to other pages and sites; (2) a recording with click highlights (or key combinations / cursor effects), so the highlights are added again to each page the user opens while recording, including embedded frames; (3) "Add image › From a web address" and the video editor's "Cut & join › Paste a video link" — access to that one site only, to read the picture or video the user asked for; (4) a screen or window recording, to take Chrome's picture of the page in front (`captureVisibleTab`) and put back the part hidden by Chrome's "… is sharing your screen" bar in the recording (declined, that spot is filled from its surroundings). Declining keeps everything else working. |
 
 **Remote code:** No, I am not using remote code. (All code is in the package: the OCR engine and
 its language data, and the camera-background engine — MediaPipe selfie segmenter, WebAssembly and
@@ -207,6 +213,22 @@ Package → **Upload new package** with the new `release/pixora-<version>.zip`, 
 - **Privacy policy** — date current and covers any new kind of data (`docs/PRIVACY.md`, live on
   GitHub Pages).
 - Submit for review. The listing keeps showing the old version until the new one is approved.
+
+### 1.1.7 (over 1.1.6)
+
+- Permissions: **unchanged** (only `version` changed in the manifest), so users are not asked again.
+- Justifications: only **Optional host access** use (3) gains the video editor's video link (same
+  one-site access, asked when the user adds a link). Paste the updated text from section 3. The
+  others are unchanged. **Remote code:** answer No.
+- Data usage: unchanged (Website content, User activity, Web history). Added videos and audio are
+  website content / the user's own files, kept on the device with the recording.
+- Privacy policy: updated 15 December 2026 (videos and audio added in the video editor; video links).
+  Live once `main` is pushed (GitHub Pages).
+- Description: section 2 text, with the new "NEW IN 1.1.7" block at the top.
+- Screenshots: optional — the video editor looks different (icon tabs, Cut & join, the Video track);
+  the five in `store-assets/upload/` still show the product correctly.
+- Upload `release/pixora-1.1.7.zip`. If 1.1.6 is still in review, cancel that submission first
+  (the dashboard allows one pending version), then upload 1.1.7.
 
 ### 1.1.6 (over the published 1.1.5)
 

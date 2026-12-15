@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Crosshair, FileAudio, Mic, Music, Play, Square, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import { Crosshair, FileAudio, Mic, Music, Pause, Play, Square, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import { Button, IconButton } from '@/shared/components/Button';
 import { Checkbox } from '@/shared/components/FormControls';
 import { useToast } from '@/shared/components/Toast';
@@ -9,6 +9,7 @@ import { formatPrecise } from './VideoTools';
 import type { VideoPlayerHandle } from './VideoPlayer';
 import tools from './VideoTools.module.css';
 import styles from './AudioPanel.module.css';
+import ui from './EditPanels.module.css';
 
 const CLIP_COLOR: Record<AudioClip['kind'], string> = { file: '#1f9d8b', voice: '#e0548a' };
 const FADE = 0.5;
@@ -146,6 +147,17 @@ export function AudioPanel({ clips, onChange, sourceVolume, onSourceVolume, hasS
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [muteVideo, setMuteVideo] = useState(true);
+  const [dragOver, setDragOver] = useState(false);
+  // Whether the video (and so the clips) is playing: each clip's Play button turns into Pause.
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const video = player.current?.element();
+    if (!video) return;
+    const sync = () => setPlaying(!video.paused && !video.ended);
+    sync();
+    for (const ev of ['play', 'pause', 'ended'] as const) video.addEventListener(ev, sync);
+    return () => { for (const ev of ['play', 'pause', 'ended'] as const) video.removeEventListener(ev, sync); };
+  }, [player]);
   const [take, setTake] = useState<Take | null>(null);
   const takeRef = useRef<Take | null>(null);
   takeRef.current = take;
@@ -282,73 +294,106 @@ export function AudioPanel({ clips, onChange, sourceVolume, onSourceVolume, hasS
   const sorted = [...clips].sort((a, b) => a.start - b.start);
 
   return (
-    <div className={tools.panel}>
-      <p className={tools.hint}>Add music or narration. Clips play with the video here and are mixed into the sound when you export.</p>
-
-      <div className={styles.addRow}>
-        <Button icon={<Upload size={16} />} loading={busy} disabled={Boolean(take)} onClick={() => fileRef.current?.click()}>Upload audio…</Button>
-        {take ? (
-          <Button variant="danger" icon={<Square size={14} />} onClick={stopTake}>Stop recording</Button>
-        ) : (
-          <Button variant="primary" icon={<Mic size={16} />} onClick={() => void startTake()} title="Plays the video from the playhead and records your microphone; stop or pause to finish">Record voice-over</Button>
-        )}
-        <input ref={fileRef} type="file" accept={AUDIO_ACCEPT} multiple hidden aria-label="Audio file" onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
-      </div>
-
-      {take ? (
-        <div className={styles.recording} role="status" aria-live="polite">
-          <span className={styles.recDot} aria-hidden />
-          <span>Recording from {formatPrecise(take.start)} · <strong>{formatPrecise(elapsed)}</strong></span>
-          <span className={styles.meter} aria-label="Microphone level"><span style={{ width: `${Math.round(level * 100)}%` }} /></span>
+    <div className={ui.panel}>
+      {/* ------------------------------ add sound ------------------------------ */}
+      <section className={ui.section} aria-label="Add sound">
+        <div className={ui.sectionHead}>
+          <span className={ui.sectionIcon} data-tone="teal"><Music size={16} /></span>
+          <div className={ui.sectionText}>
+            <h3 className={ui.sectionTitle}>Add sound</h3>
+            <p className={ui.sectionSub}>Music or narration, played with the video and mixed into the export.</p>
+          </div>
         </div>
-      ) : (
-        <Checkbox checked={muteVideo} onChange={setMuteVideo} label="Mute the video while recording" description="Starts at the playhead. The video's sound is not picked up by the microphone (use headphones to hear it)." />
-      )}
 
-      <div
-        className={styles.drop}
-        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-        onDrop={(e) => { e.preventDefault(); void addFiles(e.dataTransfer.files); }}
-      >
-        <FileAudio size={16} aria-hidden /> Drop audio files here (MP3, WAV, M4A, OGG) — they start at the playhead
-      </div>
+        <div className={ui.actions}>
+          <Button icon={<Upload size={16} />} loading={busy} disabled={Boolean(take)} onClick={() => fileRef.current?.click()}>Upload audio…</Button>
+          {take ? (
+            <Button variant="danger" icon={<Square size={14} />} onClick={stopTake}>Stop recording</Button>
+          ) : (
+            <Button variant="primary" icon={<Mic size={16} />} onClick={() => void startTake()} title="Plays the video from the playhead and records your microphone; stop or pause to finish">Record voice-over</Button>
+          )}
+        </div>
+        <input ref={fileRef} type="file" accept={AUDIO_ACCEPT} multiple hidden aria-label="Audio file" onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
 
-      {hasSourceAudio && (
-        <label className={styles.volumeRow}>
-          <span className={styles.volumeLabel}>{sourceVolume ? <Volume2 size={14} /> : <VolumeX size={14} />} Recording’s own sound</span>
-          <input type="range" min={0} max={1} step={0.05} value={sourceVolume} onChange={(e) => onSourceVolume(Number(e.target.value))} aria-label="Volume of the recording’s own sound" />
-          <span className={styles.volumeValue}>{Math.round(sourceVolume * 100)}%</span>
-        </label>
-      )}
+        {take ? (
+          <div className={styles.recording} role="status" aria-live="polite">
+            <span className={styles.recDot} aria-hidden />
+            <span>Recording from {formatPrecise(take.start)} · <strong>{formatPrecise(elapsed)}</strong></span>
+            <span className={styles.meter} aria-label="Microphone level"><span style={{ width: `${Math.round(level * 100)}%` }} /></span>
+          </div>
+        ) : (
+          <Checkbox checked={muteVideo} onChange={setMuteVideo} label="Mute the video while recording" description="Recording starts at the playhead. Use headphones so the microphone doesn't pick up the video." />
+        )}
 
-      {sorted.length > 0 && (
-        <ul className={styles.clips}>
-          {sorted.map((c) => (
-            <li key={c.id} className={`${styles.clip} ${selectedId === c.id ? styles.clipOn : ''}`} onClick={() => onSelect(c.id)}>
-              <div className={styles.clipHead}>
-                <span className={styles.clipIcon} style={{ background: CLIP_COLOR[c.kind] }}>{c.kind === 'voice' ? <Mic size={12} /> : <Music size={12} />}</span>
-                <input className={styles.clipName} value={c.name} aria-label="Clip name" onChange={(e) => update(c, { name: e.target.value })} />
-                <IconButton size="sm" label={`Play from ${c.name}`} icon={<Play size={14} />} onClick={(e) => { e.stopPropagation(); player.current?.seek(c.start + 0.01); player.current?.play(); }} />
-                <IconButton size="sm" label={c.muted ? `Unmute ${c.name}` : `Mute ${c.name}`} icon={c.muted ? <VolumeX size={14} /> : <Volume2 size={14} />} onClick={() => update(c, { muted: !c.muted })} />
-                <IconButton size="sm" label={`Delete ${c.name}`} icon={<Trash2 size={14} />} onClick={(e) => { e.stopPropagation(); remove(c); }} />
-              </div>
-              <div className={styles.clipTimes}>
-                <span>{formatPrecise(c.start)} – {formatPrecise(clipEnd(c))}</span>
-                <span className={styles.clipLen}>{formatPrecise(c.length)}{c.length < c.fileDuration - 0.05 ? ` of ${formatPrecise(c.fileDuration)}` : ''}</span>
-                <Button size="sm" variant="ghost" icon={<Crosshair size={13} />} title="Start this clip at the playhead" onClick={() => update(c, { start: time })}>Start here</Button>
-              </div>
-              <label className={styles.volumeRow}>
-                <span className={styles.volumeLabel}>Volume</span>
-                <input type="range" min={0} max={2} step={0.05} value={c.volume} onChange={(e) => update(c, { volume: Number(e.target.value) })} aria-label={`Volume of ${c.name}`} />
-                <span className={styles.volumeValue}>{Math.round(c.volume * 100)}%</span>
-              </label>
-              <div className={styles.fades}>
-                <Checkbox checked={(c.fadeIn ?? 0) > 0} onChange={(on) => update(c, { fadeIn: on ? FADE : 0 })} label="Fade in" />
-                <Checkbox checked={(c.fadeOut ?? 0) > 0} onChange={(on) => update(c, { fadeOut: on ? FADE : 0 })} label="Fade out" />
-              </div>
-            </li>
-          ))}
-        </ul>
+        <div
+          className={`${ui.empty} ${dragOver ? ui.dropOver : ''}`}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver(true); } }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => { e.preventDefault(); setDragOver(false); void addFiles(e.dataTransfer.files); }}
+        >
+          <FileAudio size={18} aria-hidden /> Drop audio files here (MP3, WAV, M4A, OGG). They start at the playhead.
+        </div>
+      </section>
+
+      {/* ------------------------------ mix ------------------------------ */}
+      {(hasSourceAudio || sorted.length > 0) && (
+        <section className={ui.section} aria-label="Audio clips">
+          <div className={ui.sectionHead}>
+            <span className={ui.sectionIcon}><Volume2 size={16} /></span>
+            <div className={ui.sectionText}>
+              <h3 className={ui.sectionTitle}>Mix</h3>
+              <p className={ui.sectionSub}>Click a clip to select it on the timeline; drag it there to move it.</p>
+            </div>
+            {sorted.length > 0 && <span className={ui.count}>{sorted.length}</span>}
+          </div>
+
+          {hasSourceAudio && (
+            <label className={ui.volumeRow}>
+              <span className={ui.volumeLabel}>{sourceVolume ? <Volume2 size={14} /> : <VolumeX size={14} />} Recording’s sound</span>
+              <input type="range" min={0} max={1} step={0.05} value={sourceVolume} onChange={(e) => onSourceVolume(Number(e.target.value))} aria-label="Volume of the recording’s own sound" />
+              <span className={ui.volumeValue}>{Math.round(sourceVolume * 100)}%</span>
+            </label>
+          )}
+
+          {sorted.length > 0 && (
+            <ul className={ui.list}>
+              {sorted.map((c) => (
+                <li key={c.id} className={`${ui.item} ${selectedId === c.id ? ui.itemOn : ''}`} onClick={() => onSelect(c.id)}>
+                  <div className={ui.itemRow}>
+                    <span className={styles.clipIcon} style={{ background: CLIP_COLOR[c.kind] }}>{c.kind === 'voice' ? <Mic size={12} /> : <Music size={12} />}</span>
+                    <input className={ui.itemName} value={c.name} aria-label="Clip name" onChange={(e) => update(c, { name: e.target.value })} />
+                    {playing && time >= c.start && time < clipEnd(c) ? (
+                      <IconButton size="sm" label={`Pause ${c.name}`} icon={<Pause size={14} />} onClick={(e) => { e.stopPropagation(); player.current?.pause(); }} />
+                    ) : (
+                      <IconButton size="sm" label={`Play ${c.name}`} icon={<Play size={14} />} onClick={(e) => {
+                        e.stopPropagation();
+                        // Carry on from the playhead when it is inside the clip, else from the clip's start.
+                        if (!(time >= c.start && time < clipEnd(c) - 0.05)) player.current?.seek(c.start + 0.01);
+                        player.current?.play();
+                      }} />
+                    )}
+                    <IconButton size="sm" label={c.muted ? `Unmute ${c.name}` : `Mute ${c.name}`} icon={c.muted ? <VolumeX size={14} /> : <Volume2 size={14} />} onClick={() => update(c, { muted: !c.muted })} />
+                    <IconButton size="sm" tone="danger" label={`Delete ${c.name}`} icon={<Trash2 size={14} />} onClick={(e) => { e.stopPropagation(); remove(c); }} />
+                  </div>
+                  <div className={ui.itemRow}>
+                    <span className={ui.mono}>{formatPrecise(c.start)} – {formatPrecise(clipEnd(c))}</span>
+                    <span className={`${ui.meta} ${ui.grow}`}>{formatPrecise(c.length)}{c.length < c.fileDuration - 0.05 ? ` of ${formatPrecise(c.fileDuration)}` : ''}</span>
+                    <Button size="sm" variant="ghost" icon={<Crosshair size={13} />} title="Start this clip at the playhead" onClick={() => update(c, { start: time })}>Start here</Button>
+                  </div>
+                  <label className={ui.volumeRow}>
+                    <span className={ui.volumeLabel}>Volume</span>
+                    <input type="range" min={0} max={2} step={0.05} value={c.volume} onChange={(e) => update(c, { volume: Number(e.target.value) })} aria-label={`Volume of ${c.name}`} />
+                    <span className={ui.volumeValue}>{Math.round(c.volume * 100)}%</span>
+                  </label>
+                  <div className={styles.fades}>
+                    <Checkbox checked={(c.fadeIn ?? 0) > 0} onChange={(on) => update(c, { fadeIn: on ? FADE : 0 })} label="Fade in" />
+                    <Checkbox checked={(c.fadeOut ?? 0) > 0} onChange={(on) => update(c, { fadeOut: on ? FADE : 0 })} label="Fade out" />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   );

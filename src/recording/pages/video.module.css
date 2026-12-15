@@ -320,7 +320,9 @@
 
 .studio .side {
   align-content: start;
-  max-height: calc(100vh - 60px - 36px);
+  /* Stuck while the page scrolls, it fills the screen's height (16 px clear above and below). */
+  top: 16px;
+  max-height: calc(100dvh - 32px);
   overflow: auto;
   border-radius: 16px;
   box-shadow: var(--shadow-md);
@@ -486,7 +488,7 @@
   }
 
   .studio .side {
-    max-height: calc(100vh - 60px - 28px);
+    max-height: calc(100dvh - 32px);
   }
 }
 
@@ -519,32 +521,70 @@
   }
 }
 
-/* Side panel tabs: evenly spaced, wrapping onto a second row when they do not fit (never squeezed
-   into each other); counts as small badges. */
+/* Side panel tabs: icons in one row (the open tab also shows its name; names on hover); counts as
+   small badges on the icon. */
 .studio .sideTabs {
-  flex-wrap: wrap;
+  display: flex;
+  flex-wrap: nowrap;
   gap: 4px;
 }
 
 .studio .sideTab {
-  flex: 1 0 auto;
-  min-width: max-content;
+  flex: 1 1 0;
+  min-width: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 8px;
   font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* The open tab takes the room its name needs (and its badge clears the name). */
+.studio .sideTabOn {
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 0 12px;
+}
+
+.sideTabIcon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+
+.sideTabLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sideTabCount {
+  position: absolute;
+  top: -7px;
+  right: -11px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--c-primary);
+  color: var(--c-on-primary);
+  font-size: 9.5px;
+  line-height: 15px;
+  font-weight: 700;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--studio-tabs, var(--c-bg-muted));
+}
+
+/* On the open tab the count sits after its name. */
+.sideTabCountInline {
   min-width: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, currentColor 22%, transparent);
   font-size: 10.5px;
   line-height: 17px;
   font-weight: 700;
+  text-align: center;
 }
 
 :global(:root[data-theme='light']) .studio .side {

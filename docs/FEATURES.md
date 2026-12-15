@@ -1162,3 +1162,14 @@ Reported on a booking site (a fixed header with a menu, the page content scrolli
 - **Typed pixel values**: every pixel slider has a box to type the value (Enter applies, Esc cancels, ↑ / ↓ steps), also beyond the slider's range; one border while typing.
 - **Shape opacity and finishes**: with Glass, Soft shadow or Glow a see-through outline was drawn twice (once over the dark shadow), so lowering the opacity changed the colour. The shadow / glow is now drawn on its own (as faint as the colour) and the shape once. Gradient and Glass also show on shapes without a fill.
 - Tests: tests/unit/editor-designs.test.ts (10 px defaults), tests/e2e/round104.spec.ts (version 1.1.6).
+
+### Round 114 – Version 1.1.7: cut & join in the video editor, per-page limits, popup hint fix
+- **Version 1.1.7**: package.json, manifest, package-lock, docs, release notes, the version e2e check.
+- **Cut & join** (`src/recording/services/join-service.ts`, `CutJoinPanel.tsx`): cuts (`CutRange`, optional `clipId` for a joined video) and joined videos (`JoinClip`, before / after) are saved on the capture (`cuts`, `joins`; files as `join:<captureId>:<clipId>` blobs, deleted with the capture). `fitCut` keeps cuts from overlapping and from removing a whole clip; `mergeOverlaps` tidies older saves. Export (`export-service.ts`) re-encodes the recording, then `joinParts` puts the parts together (letterboxed to the recording's size, audio concatenated). Video links: `chrome.permissions.request` for that one origin, fetched without cookies.
+- **Timeline** (`VideoTools.tsx`): a Video track with one block per clip (own filmstrip, length, blue trim edges for joined videos stored as `trimS:` / `trimE:` cuts), a dotted ruler over the total length, a playhead with its time (also inside joined videos), *Cut here*, drag-to-cut and draggable cut edges.
+- **Download with edits** exports in the recording's own format; Export shows the total length.
+- **Per-page capture limits** (`useActiveTab.ts` `pageAccess`): `full` / `visible` (chrome://, edge://, about:, our own pages: Visible part only) / `none` (Web Store, other extensions).
+- **Popup hint fix** (`Tooltip.tsx`): the hint is placed once per showing by writing `translate` on the element, not through React state, so a squeezed popup (VM, Remote Desktop) can't loop into "Maximum update depth exceeded" and a blank popup.
+- **Dialogs** (`Modal.tsx`): the focus effect no longer re-runs on each parent render (it scrolled the Export window to the top during progress); the footer has its own bar.
+- Vitest 5; `npm audit`: 0 vulnerabilities.
+- Tests: tests/unit/join-service.test.ts, join-storage.test.ts, page-access.test.ts; tests/e2e/round104.spec.ts (version 1.1.7).

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, Film, Link, Plus, Scissors, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, Check, ChevronRight, Film, Link, Play, Scissors, Trash2, Upload, X } from 'lucide-react';
 import { Button, IconButton } from '@/shared/components/Button';
-import { RadioGroup, TextField } from '@/shared/components/FormControls';
+import { TextField } from '@/shared/components/FormControls';
 import { useToast } from '@/shared/components/Toast';
 import { formatMediaTime } from '@/shared/utils/format';
 import { createId } from '@/shared/utils/misc';
-import { cutSeconds, fetchVideo, JOIN_ACCEPT, normalizeCuts, probeJoinVideo, skipCut, type CutRange, type JoinClip } from '../services/join-service';
+import { clipCuts, fitCut, cutSeconds, recordingCuts, sequenceLength, fetchVideo, JOIN_ACCEPT, normalizeCuts, probeJoinVideo, skipCut, type CutRange, type JoinClip } from '../services/join-service';
 import type { VideoPlayerHandle } from './VideoPlayer';
-import styles from './VideoTools.module.css';
+import ui from './EditPanels.module.css';
 
 interface Props {
   cuts: CutRange[];
@@ -27,8 +27,11 @@ export function CutJoinPanel({ cuts, onCuts, joins, onJoins, time, duration, onS
   const [adding, setAdding] = useState(false);
   const [preview, setPreview] = useState<{ id: string; src: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const sorted = [...cuts].sort((a, b) => a.start - b.start);
-  const removed = cutSeconds(cuts, 0, duration);
+  const own = recordingCuts(cuts);
+  // Cuts in this recording first, then those in each joined video.
+  const sorted = [...cuts].filter((c) => !c.id.startsWith('trim')).sort((a, b) => (a.clipId ? 1 : 0) - (b.clipId ? 1 : 0) || (a.clipId ?? '').localeCompare(b.clipId ?? '') || a.start - b.start);
+  const removed = cutSeconds(own, 0, duration) + joins.reduce((sum, j) => sum + cutSeconds(clipCuts(cuts, j.id), 0, j.durationSec), 0);
+  const totalLength = sequenceLength(cuts, 0, duration, joins);
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.src); }, [preview]);
 
@@ -38,8 +41,10 @@ export function CutJoinPanel({ cuts, onCuts, joins, onJoins, time, duration, onS
     const end = Math.max(markStart, time);
     setMarkStart(null);
     if (end - start < 0.1) return void toast.error('Move the playhead to where the cut should end', 'The cut is shorter than a tenth of a second.');
-    if (cutSeconds([...cuts, { start, end }], 0, duration) >= duration - 0.1) return void toast.error('That would cut the whole video');
-    onCuts([...cuts, { id: createId('c_'), start, end }]);
+    if (cutSeconds([...own, { start, end }], 0, duration) >= duration - 0.1) return void toast.error('That would cut the whole video');
+    const fitted = fitCut(cuts, { id: createId('c_'), start, end }, duration, { start: markStart, end: markStart });
+    if (!fitted) return void toast.error('That part is already cut', 'Cuts can’t overlap; start a cut outside the red parts.');
+    onCuts([...cuts, fitted]);
   }
 
   async function addClip(file: Blob, name: string) {
@@ -93,86 +98,133 @@ export function CutJoinPanel({ cuts, onCuts, joins, onJoins, time, duration, onS
   };
   const update = (id: string, patch: Partial<JoinClip>) => onJoins(joins.map((j) => (j.id === id ? { ...j, ...patch } : j)));
 
+  const before = joins.filter((j) => j.position === 'before');
+  const after = joins.filter((j) => j.position === 'after');
+  const parts = normalizeCuts(own, duration).length + joins.reduce((n, j) => n + normalizeCuts(clipCuts(cuts, j.id), j.durationSec).length, 0);
+
   return (
-    <div className={styles.panel}>
-      <h3 className={styles.hint}><strong>Cut out a part</strong></h3>
-      <div className={styles.panelHead}>
+    <div className={ui.panel}>
+      {/* ------------------------------ cut out parts ------------------------------ */}
+      <section className={ui.section} aria-label="Cut out parts">
+        <div className={ui.sectionHead}>
+          <span className={ui.sectionIcon} data-tone="red"><Scissors size={16} /></span>
+          <div className={ui.sectionText}>
+            <h3 className={ui.sectionTitle}>Cut out parts</h3>
+            <p className={ui.sectionSub}>Remove a part from the middle; the rest is joined up.</p>
+          </div>
+          {sorted.length > 0 && <span className={ui.count}>{sorted.length}</span>}
+        </div>
+
         {markStart === null ? (
-          <Button size="sm" icon={<Scissors size={15} />} onClick={() => setMarkStart(time)}>Start cut at {formatMediaTime(time)}</Button>
+          <div className={ui.actions}>
+            <Button variant="primary" icon={<Scissors size={15} />} onClick={() => setMarkStart(time)}>Start cut at {formatMediaTime(time)}</Button>
+          </div>
+        ) : (
+          <div className={ui.pending} role="status">
+            <span>Cutting <strong className={ui.mono}>{formatMediaTime(Math.min(markStart, time))} – {formatMediaTime(Math.max(markStart, time))}</strong></span>
+            <span className={ui.note}>Move the playhead to where the cut ends.</span>
+            <div className={ui.itemRow} style={{ width: '100%' }}>
+              <Button variant="primary" size="sm" icon={<Check size={14} />} onClick={endCut}>Cut this part</Button>
+              <Button variant="ghost" size="sm" icon={<X size={14} />} onClick={() => setMarkStart(null)}>Cancel</Button>
+            </div>
+          </div>
+        )}
+
+        {sorted.length === 0 ? (
+          markStart === null && (
+            <div className={ui.empty}><Scissors size={18} /> No cuts yet. Cut parts show in red on the timeline and are skipped while you play.</div>
+          )
         ) : (
           <>
-            <Button size="sm" variant="primary" icon={<Scissors size={15} />} onClick={endCut}>
-              Cut {formatMediaTime(Math.min(markStart, time))} – {formatMediaTime(Math.max(markStart, time))}
-            </Button>
-            <IconButton size="sm" label="Cancel the cut" icon={<X size={14} />} onClick={() => setMarkStart(null)} />
+            <ol className={ui.list} aria-label="Cut parts">
+              {sorted.map((c) => (
+                <li key={c.id} className={ui.item}>
+                  {c.clipId && <div className={ui.cutIn}>In {joins.find((j) => j.id === c.clipId)?.name ?? 'a joined video'}</div>}
+                  <div className={ui.itemRow}>
+                    <button type="button" className={ui.chip} onClick={() => { if (!c.clipId) onSeek(Math.max(0, c.start - 1)); }}
+                      title={c.clipId ? `In ${joins.find((j) => j.id === c.clipId)?.name ?? 'a joined video'}` : 'Play from just before this cut'}>
+                      <Scissors size={12} /> {formatMediaTime(c.start)} – {formatMediaTime(c.end)}
+                      <span className={ui.chipLen}>{(c.end - c.start).toFixed(1)} s</span>
+                    </button>
+                    <span className={ui.grow} />
+                    <span className={ui.tools}>
+                    {!c.clipId && <IconButton size="sm" label="Move the cut start to the playhead" icon={<ArrowLeftToLine size={14} />} onClick={() => { const f = fitCut(cuts, { ...c, start: Math.min(time, c.end - 0.1) }, duration, c); if (f) onCuts(cuts.map((x) => (x.id === c.id ? f : x))); }} />}
+                    {!c.clipId && <IconButton size="sm" label="Move the cut end to the playhead" icon={<ArrowRightToLine size={14} />} onClick={() => { const f = fitCut(cuts, { ...c, end: Math.max(time, c.start + 0.1) }, duration, c); if (f) onCuts(cuts.map((x) => (x.id === c.id ? f : x))); }} />}
+                    <IconButton size="sm" tone="danger" label="Remove this cut" icon={<Trash2 size={14} />} onClick={() => onCuts(cuts.filter((x) => x.id !== c.id))} />
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <div className={ui.summary}>
+              <span><strong>{formatMediaTime(removed)}</strong> removed in {parts} part{parts > 1 ? 's' : ''}</span>
+              <span>New length <strong>{formatMediaTime(totalLength)}</strong></span>
+            </div>
           </>
         )}
-      </div>
-      {markStart !== null && <p className={styles.hint}>Now move the playhead to where the cut ends, then click Cut.</p>}
-      {sorted.length === 0 ? (
-        <p className={styles.hint}>Remove a part from the middle: the parts before and after it are joined in the export. Cut parts are skipped while you play.</p>
-      ) : (
-        <>
-          <ol className={styles.chapters} aria-label="Cut parts">
-            {sorted.map((c) => (
-              <li key={c.id}>
-                <div className={styles.chapterActions}>
-                  <button type="button" className={styles.chapterTime} onClick={() => onSeek(Math.max(0, c.start - 1))} aria-label={`Go to the cut at ${formatMediaTime(c.start)}`}>
-                    <Scissors size={12} /> {formatMediaTime(c.start)} – {formatMediaTime(c.end)}
-                  </button>
-                  <span className={styles.hint}>{formatMediaTime(c.end - c.start)}</span>
-                  <Button size="sm" variant="ghost" onClick={() => onCuts(cuts.map((x) => (x.id === c.id ? { ...x, start: Math.min(time, x.end - 0.1) } : x)))}>Start here</Button>
-                  <Button size="sm" variant="ghost" onClick={() => onCuts(cuts.map((x) => (x.id === c.id ? { ...x, end: Math.max(time, x.start + 0.1) } : x)))}>End here</Button>
-                  <IconButton size="sm" tone="danger" label="Remove this cut" icon={<Trash2 size={14} />} onClick={() => onCuts(cuts.filter((x) => x.id !== c.id))} />
-                </div>
-              </li>
-            ))}
-          </ol>
-          <p className={styles.hint}>
-            {formatMediaTime(removed)} removed in {normalizeCuts(cuts, duration).length} part{normalizeCuts(cuts, duration).length > 1 ? 's' : ''} · the video becomes {formatMediaTime(duration - removed)}.
-          </p>
-        </>
-      )}
+      </section>
 
-      <h3 className={styles.hint}><strong>Join other videos</strong></h3>
-      <div className={styles.panelHead}>
-        <Button size="sm" icon={<Plus size={15} />} disabled={adding} onClick={() => fileInput.current?.click()}>Add video file</Button>
+      {/* ------------------------------ join videos ------------------------------ */}
+      <section className={ui.section} aria-label="Join other videos">
+        <div className={ui.sectionHead}>
+          <span className={ui.sectionIcon} data-tone="blue"><Film size={16} /></span>
+          <div className={ui.sectionText}>
+            <h3 className={ui.sectionTitle}>Join other videos</h3>
+            <p className={ui.sectionSub}>Play another video before or after this recording.</p>
+          </div>
+          {joins.length > 0 && <span className={ui.count}>{joins.length}</span>}
+        </div>
+
+        <div className={ui.actions}>
+          <Button icon={<Upload size={15} />} loading={adding} onClick={() => fileInput.current?.click()}>Add video file…</Button>
+        </div>
         <input ref={fileInput} type="file" accept={JOIN_ACCEPT} multiple hidden aria-label="Video file to join" onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
-      </div>
-      <div className={styles.panelHead}>
-        <TextField value={url} placeholder="https://…/video.mp4" aria-label="Video web address" onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFromUrl(); } }} />
-        <Button size="sm" icon={<Link size={14} />} disabled={adding || !url.trim()} onClick={addFromUrl}>{adding ? 'Adding…' : 'Add from link'}</Button>
-      </div>
-      <p className={styles.hint}>A link must point to the video file itself (MP4 or WebM), not to a page such as YouTube.</p>
-      {joins.length > 0 && (
-        <ol className={styles.chapters} aria-label="Joined videos">
-          {joins.map((j, i) => (
-            <li key={j.id}>
-              <div className={styles.chapterActions}>
-                <Film size={14} aria-hidden />
-                <TextField value={j.name} aria-label="Video name" onChange={(e) => update(j.id, { name: e.target.value })} />
-              </div>
-              <span className={styles.hint}>{formatMediaTime(j.durationSec)} · {j.width} × {j.height}</span>
-              <RadioGroup label="Place" size="sm" value={j.position} onChange={(position) => update(j.id, { position })} options={[
-                { value: 'before', label: 'Before the recording' },
-                { value: 'after', label: 'After the recording' },
-              ]} />
-              <div className={styles.chapterActions}>
-                <Button size="sm" variant="ghost" onClick={() => setPreview(preview?.id === j.id ? null : { id: j.id, src: URL.createObjectURL(j.file) })}>
-                  {preview?.id === j.id ? 'Hide preview' : 'Preview'}
-                </Button>
-                <IconButton size="sm" label="Move up" icon={<ArrowUp size={14} />} disabled={i === 0} onClick={() => move(i, -1)} />
-                <IconButton size="sm" label="Move down" icon={<ArrowDown size={14} />} disabled={i === joins.length - 1} onClick={() => move(i, 1)} />
-                <IconButton size="sm" tone="danger" label={`Remove ${j.name}`} icon={<Trash2 size={14} />} onClick={() => onJoins(joins.filter((x) => x.id !== j.id))} />
-              </div>
-              {preview?.id === j.id && <video src={preview.src} controls style={{ width: '100%', borderRadius: 6, background: '#000' }} />}
-            </li>
-          ))}
-        </ol>
-      )}
+        <div className={ui.inputRow}>
+          <TextField value={url} placeholder="Paste a video link (https://…/video.mp4)" aria-label="Video web address" onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFromUrl(); } }} />
+          <Button icon={<Link size={14} />} disabled={adding || !url.trim()} onClick={addFromUrl}>Add</Button>
+        </div>
+        <p className={ui.note}>The link must open the video file itself (MP4 or WebM), not a page such as YouTube.</p>
+
+        {joins.length > 0 && (
+          <>
+            <div className={ui.sequence} aria-label="Order in the export">
+              {before.map((j) => <span key={j.id} className={ui.seqPart} title={j.name}>{j.name}</span>)}
+              {before.length > 0 && <ChevronRight size={12} className={ui.seqArrow} />}
+              <span className={`${ui.seqPart} ${ui.seqMain}`}>This recording</span>
+              {after.length > 0 && <ChevronRight size={12} className={ui.seqArrow} />}
+              {after.map((j) => <span key={j.id} className={ui.seqPart} title={j.name}>{j.name}</span>)}
+            </div>
+            <ol className={ui.list} aria-label="Joined videos">
+              {joins.map((j, i) => (
+                <li key={j.id} className={ui.item}>
+                  <div className={ui.itemRow}>
+                    <Film size={15} aria-hidden style={{ flex: 'none', color: '#3e63dd' }} />
+                    <input className={ui.itemName} value={j.name} aria-label="Video name" onChange={(e) => update(j.id, { name: e.target.value })} />
+                    <IconButton size="sm" label="Move up" icon={<ArrowUp size={14} />} disabled={i === 0} onClick={() => move(i, -1)} />
+                    <IconButton size="sm" label="Move down" icon={<ArrowDown size={14} />} disabled={i === joins.length - 1} onClick={() => move(i, 1)} />
+                    <IconButton size="sm" tone="danger" label={`Remove ${j.name}`} icon={<Trash2 size={14} />} onClick={() => onJoins(joins.filter((x) => x.id !== j.id))} />
+                  </div>
+                  <div className={ui.itemRow}>
+                    <span className={`${ui.meta} ${ui.grow}`}>{formatMediaTime(j.durationSec)} · {j.width} × {j.height}</span>
+                    <Button size="sm" variant="ghost" icon={<Play size={13} />} onClick={() => setPreview(preview?.id === j.id ? null : { id: j.id, src: URL.createObjectURL(j.file) })}>
+                      {preview?.id === j.id ? 'Hide' : 'Preview'}
+                    </Button>
+                  </div>
+                  <div className={ui.segment} role="group" aria-label="Place">
+                    <button type="button" aria-pressed={j.position === 'before'} onClick={() => update(j.id, { position: 'before' })}>Before recording</button>
+                    <button type="button" aria-pressed={j.position === 'after'} onClick={() => update(j.id, { position: 'after' })}>After recording</button>
+                  </div>
+                  {preview?.id === j.id && <video className={ui.preview} src={preview.src} controls />}
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+      </section>
+
       {(cuts.length > 0 || joins.length > 0) && (
-        <p className={styles.hint}>Export re-encodes the video to apply cuts and joins (slower than a plain export). Other videos are fitted to this recording’s size.</p>
+        <p className={ui.note}>Exporting with cuts or joined videos re-encodes the video (slower than a plain export). Other videos are fitted to this recording’s size.</p>
       )}
     </div>
   );

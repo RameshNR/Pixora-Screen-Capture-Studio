@@ -5,7 +5,7 @@ permalink: /privacy/
 
 # Pixora – Privacy Policy
 
-_Last updated: 25 November 2026_
+_Last updated: 15 December 2026_
 
 Pixora – Screen Capture Studio ("Pixora") is a browser extension for taking screenshots, recording
 the screen, and annotating the results. This policy explains what Pixora handles and where it goes.
@@ -31,6 +31,7 @@ or share data with anyone.
 | A picture of the browser window's top bar — tabs, address bar and bookmarks bar (optional) | Only when you turn on *Include browser header* and choose the window in Chrome's share dialog | Added to that screenshot, on your computer; the window picture is used once and not kept |
 | Settings and preferences, including your theme, and the groups you make in Recent captures (their names and which captures they hold) | When you change them | Chrome's extension storage on your computer |
 | The folder you choose for saving (optional) | When you pick one in Settings | A handle to that folder, in your browser; you can remove it in Settings |
+| Videos and audio you add in the video editor (optional) | Only when you add a file, record a voice-over, or paste a video link in *Cut & join* | Kept with that recording in Pixora's storage in your browser, and removed with it. A video from a link is downloaded from that address (without your cookies); like any download, the site you named receives the request, and Pixora sends it nothing else |
 | A picture you add from a web address (optional) | Only when you type or paste the address in *Add image › From a web address* | Pixora downloads that picture from the address (without your cookies) and keeps it with your captures. Like any download, the site you named receives the request; Pixora sends it nothing else |
 
 In the Chrome Web Store's terms, Pixora therefore handles three kinds of user data — **website
@@ -66,7 +67,7 @@ required. Chrome asks you for it — and you can decline — only when you start
 it: a Flow Capture that follows you across pages and sites, a recording with click highlights that
 follow you to the next pages, a screen or window recording (to put back the page under Chrome's
 sharing bar, as described above — declined, Pixora fills that spot from its surroundings instead), or
-adding a picture from a web address (access to that one site, to read the picture).
+adding a picture or a video from a web address (access to that one site, to read it).
 
 ## Keeping and deleting data
 
