@@ -12,6 +12,7 @@ import { encodeProgress, ENCODE_SHARE, type ExportStage } from './export-progres
 import type { Watermark } from '@/editor/types';
 import { AppError } from '@/shared/utils/errors';
 import { scaledSize } from './video-size';
+import { joinParts, keptRanges, type JoinClip, type TimeRange } from './join-service';
 
 export { RESOLUTIONS, scaledSize } from './video-size';
 
@@ -45,6 +46,10 @@ export interface ExportOptions {
   chapters?: Marker[];
   /** Added audio (uploaded files, voice-overs) mixed with the recording's sound, and that sound's volume. */
   audioMix?: AudioMix | null;
+  /** Parts cut out of the middle (seconds on the recording's timeline); the rest is joined up. */
+  cuts?: TimeRange[];
+  /** Other videos joined before or after the recording. */
+  joins?: JoinClip[];
 }
 
 export type VideoQuality = 'very-high' | 'high' | 'medium' | 'low' | 'very-low';
@@ -83,6 +88,15 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
 
   // The real length: a recording's stored duration can be shorter, which filled the bar far too early.
   const fullSec = await input.computeDuration().catch(() => 0);
+  // Cut & join is a second pass over the finished video: the first pass is half of the bar then.
+  const assembling = Boolean(options.cuts?.length || options.joins?.length);
+  const userProgress = options.onProgress;
+  const userStage = options.onStage;
+  options = {
+    ...options,
+    onProgress: userProgress ? (p) => userProgress(assembling ? p * 0.5 : p) : undefined,
+    onStage: userStage ? (st) => { if (!assembling) userStage(st); } : undefined,
+  };
   const totalSec = Math.max(0, Math.min(options.trimEnd ?? fullSec, fullSec) - (options.trimStart ?? 0));
   let encodedSec = 0;
   let stage: ExportStage = 'encoding';
@@ -226,7 +240,39 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
   const buffer = target.buffer;
   if (!buffer) throw new AppError('conversion-failed', 'Empty output');
   const mimeType = options.container === 'mp4' ? 'video/mp4' : 'video/webm';
-  return { blob: new Blob([buffer], { type: mimeType }), mimeType, reencoded };
+  let blob = new Blob([buffer], { type: mimeType });
+  if (assembling) {
+    const trimStart = options.trimStart ?? 0;
+    const main = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    const mainSec = await main.computeDuration();
+    const track = await main.getPrimaryVideoTrack();
+    const width = track?.displayWidth || 1280;
+    const height = track?.displayHeight || 720;
+    const cuts = (options.cuts ?? []).map((c) => ({ start: c.start - trimStart, end: c.end - trimStart }));
+    const joins = options.joins ?? [];
+    try {
+      blob = await joinParts([
+        ...joins.filter((j) => j.position === 'before').map((j) => ({ blob: j.file })),
+        { blob, ranges: keptRanges(cuts, 0, mainSec) },
+        ...joins.filter((j) => j.position === 'after').map((j) => ({ blob: j.file })),
+      ], {
+        container: options.container,
+        width,
+        height,
+        ...(options.quality ? {} : { bitrate: autoVideoBitrate(width, height, options.frameRate || 30) }),
+        signal: options.signal,
+        onProgress: (p) => {
+          userProgress?.(0.5 + p * 0.5 * ENCODE_SHARE);
+          if (p >= 0.995) userStage?.('finishing');
+        },
+      });
+    } catch (err) {
+      if (options.signal?.aborted) throw new AppError('cancelled');
+      throw new AppError('conversion-failed', `Cut & join: ${String(err)}`);
+    }
+    return { blob, mimeType, reencoded: true };
+  }
+  return { blob, mimeType, reencoded };
 }
 
 /** The recording's sound at `sourceVolume` with the added clips mixed in (`offset`: the trim start). */

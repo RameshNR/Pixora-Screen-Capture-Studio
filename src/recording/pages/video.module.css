@@ -247,6 +247,7 @@
 
 .sideTabs {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   gap: 2px;
   overflow-x: auto;
@@ -258,8 +259,8 @@
 }
 
 .sideTab {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 0 auto;
+  min-width: max-content;
   height: 30px;
   padding: 0 8px;
   white-space: nowrap;
@@ -518,14 +519,16 @@
   }
 }
 
-/* Side panel tabs: always one row, evenly spaced; counts as small badges. */
+/* Side panel tabs: evenly spaced, wrapping onto a second row when they do not fit (never squeezed
+   into each other); counts as small badges. */
 .studio .sideTabs {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .studio .sideTab {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
+  min-width: max-content;
   display: inline-flex;
   align-items: center;
   justify-content: center;

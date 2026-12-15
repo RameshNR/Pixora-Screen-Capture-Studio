@@ -52,10 +52,38 @@ export async function updateCapture(id: string, patch: Partial<Omit<CaptureRecor
   });
 }
 
+/** Files added to a recording in the video editor and kept next to it: videos joined to it (Cut & join). */
+export type ExtraFileKind = 'join';
+export const extraBlobKey = (kind: ExtraFileKind, captureId: string, clipId: string) => `${kind}:${captureId}:${clipId}`;
+export const joinBlobKey = (captureId: string, clipId: string) => extraBlobKey('join', captureId, clipId);
+
+export async function getExtraBlob(kind: ExtraFileKind, captureId: string, clipId: string): Promise<Blob | undefined> {
+  return getOne<Blob>('blobs', extraBlobKey(kind, captureId, clipId));
+}
+
+export async function getJoinBlob(captureId: string, clipId: string): Promise<Blob | undefined> {
+  return getExtraBlob('join', captureId, clipId);
+}
+
+/** Stores the files that are new and deletes those no longer used. */
+export async function syncExtraBlobs(kind: ExtraFileKind, captureId: string, add: Array<{ id: string; file: Blob }>, remove: string[]): Promise<void> {
+  if (!add.length && !remove.length) return;
+  await withStores(['blobs'], 'readwrite', (tx) => {
+    for (const c of add) tx.objectStore('blobs').put(c.file, extraBlobKey(kind, captureId, c.id));
+    for (const id of remove) tx.objectStore('blobs').delete(extraBlobKey(kind, captureId, id));
+  });
+}
+
+export async function syncJoinBlobs(captureId: string, add: Array<{ id: string; file: Blob }>, remove: string[]): Promise<void> {
+  return syncExtraBlobs('join', captureId, add, remove);
+}
+
 export async function deleteCapture(id: string): Promise<void> {
   // A flow also owns its images (and their kept originals).
   const flow = await getOne<{ items: Array<{ id: string }>; deleted?: Array<{ id: string }> }>('flows', id).catch(() => undefined);
+  const rec = await getOne<CaptureRecord>('captures', id).catch(() => undefined);
   await withStores(['captures', 'blobs', 'flows'], 'readwrite', (tx) => {
+    for (const j of rec?.joins ?? []) tx.objectStore('blobs').delete(extraBlobKey('join', id, j.id));
     tx.objectStore('captures').delete(id);
     tx.objectStore('blobs').delete(id);
     tx.objectStore('blobs').delete(`orig:${id}`);

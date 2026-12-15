@@ -30,7 +30,9 @@ import { useToast } from '@/shared/components/Toast';
 import { useSettings } from '@/shared/hooks/useSettings';
 import { useTheme } from '@/shared/hooks/useTheme';
 import { broadcast, errorInfoOf } from '@/shared/messaging/client';
-import { addCapture, deleteCapture, getCapture, getCaptureBlob, listCaptures, updateCapture } from '@/history/history-service';
+import { addCapture, deleteCapture, getCapture, getCaptureBlob, getJoinBlob, listCaptures, syncJoinBlobs, updateCapture } from '@/history/history-service';
+import { CutJoinPanel, useCutPreview } from '../components/CutJoinPanel';
+import { cutSeconds, type CutRange, type JoinClip } from '../services/join-service';
 import { downloadBlob, SAVED_TO_FOLDER, showInFolder } from '@/shared/utils/download';
 import { extensionForMime, stripExtension } from '@/shared/utils/filename';
 import { formatBytes, formatDateTime, formatDuration, formatResolution } from '@/shared/utils/format';
@@ -83,7 +85,12 @@ export function VideoApp() {
   const [playing, setPlaying] = useState(false);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [regions, setRegions] = useState<VideoRedaction[]>([]);
-  const [sideTab, setSideTab] = useState<'details' | 'chapters' | 'privacy' | 'frames' | 'overlays' | 'audio'>('details');
+  const [sideTab, setSideTab] = useState<'details' | 'chapters' | 'privacy' | 'frames' | 'overlays' | 'audio' | 'cut'>('details');
+  // Cut & join: parts cut out of the middle, and other videos joined to it (saved with the recording).
+  const [cuts, setCuts] = useState<CutRange[]>([]);
+  const [joins, setJoins] = useState<JoinClip[]>([]);
+  /** Joined videos whose files are already stored with the recording. */
+  const storedJoins = useRef(new Set<string>());
   /** Added audio (uploaded files, voice-overs), the recording's own volume, and the selected clip. */
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const [sourceVolume, setSourceVolume] = useState(1);
@@ -184,6 +191,14 @@ export function VideoApp() {
       setRegions(rec.redactions ?? []);
       setOverlays(await fromStored(rec.overlays));
       setVideoWatermark(rec.videoWatermark ?? null);
+      // Cut & join: the joined videos' files are kept next to the recording.
+      setCuts(rec.cuts ?? []);
+      const loadedJoins = (await Promise.all((rec.joins ?? []).map(async (j) => {
+        const file = await getJoinBlob(rec.id, j.id).catch(() => undefined);
+        return file ? { ...j, file } : null;
+      }))).filter((j): j is JoinClip => j !== null);
+      storedJoins.current = new Set(loadedJoins.map((j) => j.id));
+      setJoins(loadedJoins);
       setAudioClips(rec.audioClips ?? []);
       setSourceVolume(rec.sourceVolume ?? 1);
       const stepCount = rec.linkedFlowId ? ((await getFlow(rec.linkedFlowId).catch(() => null))?.items.length ?? 0) : 0;
@@ -210,13 +225,22 @@ export function VideoApp() {
   useEffect(() => {
     if (!metaLoaded.current || !record) return;
     const t = setTimeout(() => {
-      void (async () => updateCapture(record.id, { markers, redactions: regions, overlays: await toStored(overlays), videoWatermark, audioClips, sourceVolume }))()
+      void (async () => {
+        // New joined videos' files first, so the record never lists one that is not stored.
+        const ids = new Set(joins.map((j) => j.id));
+        await syncJoinBlobs(record.id, joins.filter((j) => !storedJoins.current.has(j.id)), [...storedJoins.current].filter((x) => !ids.has(x)));
+        storedJoins.current = ids;
+        return updateCapture(record.id, {
+          markers, redactions: regions, overlays: await toStored(overlays), videoWatermark, audioClips, sourceVolume,
+          cuts, joins: joins.map(({ file: _file, ...meta }) => meta),
+        });
+      })()
         .then(() => setSaved(true), () => undefined);
     }, 400);
     setSaved(false);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markers, regions, overlays, videoWatermark, audioClips, sourceVolume]);
+  }, [markers, regions, overlays, videoWatermark, audioClips, sourceVolume, cuts, joins]);
 
   // Draw tab open and the video paused: the image editor covers the video picture (that frame).
   const editing = advanced && sideTab === 'overlays' && !playing && Boolean(settings && record);
@@ -380,6 +404,7 @@ export function VideoApp() {
   }, []);
   // Added audio plays with the video (silent while a voice-over is recorded, so the microphone doesn't hear it).
   useAudioPreview(audioClips, playerRef, masterVolume, voiceRecording);
+  useCutPreview(playerRef, cuts, Boolean(url && record && blob));
 
   const download = useCallback(
     async (saveAs: boolean, data?: Blob, name?: string) => {
@@ -702,6 +727,7 @@ export function VideoApp() {
               ['chapters', 'Chapters', markers.length],
               ...(!advanced ? [['privacy', 'Privacy', regions.length] as const] : []),
               ['audio', 'Audio', audioClips.length],
+              ['cut', 'Cut & join', cuts.length + joins.length],
               // Steps of the recording's flow plus the frames added by hand.
               ['frames', 'Frames', flowSteps + frameCount],
             ] as const).map(([id, label, count]) => (
@@ -713,6 +739,9 @@ export function VideoApp() {
           </div>
           {/* Only the content scrolls: the tab bar above always stays visible. */}
           <div className={styles.sideBody}>
+          {sideTab === 'cut' && (
+            <CutJoinPanel cuts={cuts} onCuts={setCuts} joins={joins} onJoins={setJoins} time={time} duration={duration} onSeek={(t) => playerRef.current?.seek(t)} />
+          )}
           {sideTab === 'chapters' && (
             <ChaptersPanel
               markers={markers}
@@ -846,6 +875,8 @@ export function VideoApp() {
         hasAudio={hasAudio}
         audioClips={audioClips}
         sourceVolume={sourceVolume}
+        cuts={cuts}
+        joins={joins}
         markers={markers}
         redactions={regions}
         trim={trim}
@@ -907,6 +938,8 @@ interface ExportProps {
   hasAudio: boolean;
   audioClips: AudioClip[];
   sourceVolume: number;
+  cuts: CutRange[];
+  joins: JoinClip[];
   markers: Marker[];
   redactions: VideoRedaction[];
   trim: TrimRange | null;
@@ -919,7 +952,7 @@ type QualityChoice = 'original' | VideoQuality;
 /** Sound of the export: as recorded, the recording with the added audio, only the added audio, or none. */
 type AudioChoice = 'keep' | 'mix' | 'added' | 'remove';
 
-function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, audioClips, sourceVolume, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
+function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, audioClips, sourceVolume, cuts, joins, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
   const toast = useToast();
   const sourceContainer: VideoContainer = record.mimeType.includes('mp4') ? 'mp4' : 'webm';
   const [container, setContainer] = useState<VideoContainer>(sourceContainer === 'webm' ? 'mp4' : 'webm');
@@ -937,6 +970,8 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
   const [applyPrivacy, setApplyPrivacy] = useState(true);
   const [keepChapters, setKeepChapters] = useState(true);
   const [applyOverlays, setApplyOverlays] = useState(true);
+  const [applyCutJoin, setApplyCutJoin] = useState(true);
+  const cutJoinOn = applyCutJoin && (cuts.length > 0 || joins.length > 0);
   const drawingsOn = applyOverlays && (overlays.length > 0 || Boolean(watermark));
   const srcW = record.width ?? 0;
   const srcH = record.height ?? 0;
@@ -984,11 +1019,13 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
         redactions: privacyOn ? redactions : [],
         overlays: drawingsOn ? overlays : [],
         watermark: drawingsOn ? watermark : null,
-        chapters: keepChapters ? markers : [],
+        chapters: keepChapters && !cutJoinOn ? markers : [],
+        cuts: cutJoinOn ? cuts : [],
+        joins: cutJoinOn ? joins : [],
       });
       setPhase('saving');
       const sizeTag = out.scaled ? ` (${Math.min(out.width, out.height)}p)` : '';
-      const suffix = `${range ? ' (trimmed)' : ''}${sizeTag}${keepAudio ? '' : ' (no audio)'}`;
+      const suffix = `${range ? ' (trimmed)' : ''}${cutJoinOn ? ' (edited)' : ''}${sizeTag}${keepAudio ? '' : ' (no audio)'}`;
       const mixedIn = audioChoice === 'mix' || audioChoice === 'added' ? audibleClips(audioClips, range?.start ?? 0, range?.end ?? Infinity) : [];
       // Append the extension directly: names often contain dots (times like 22.00.46).
       const name = `${stripExtension(record.name)}${suffix}.${container}`;
@@ -1001,7 +1038,9 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
             width: out.width || record.width,
             height: out.height || record.height,
             fps: frameRate || record.fps,
-            durationMs: Math.round(((range ? range.end - range.start : duration) || (record.durationMs ?? 0) / 1000) * 1000),
+            durationMs: Math.round((((range ? range.end - range.start : duration) || (record.durationMs ?? 0) / 1000)
+              - (cutJoinOn ? cutSeconds(cuts, range?.start ?? 0, range?.end ?? duration) : 0)
+              + (cutJoinOn ? joins.reduce((sum, j) => sum + j.durationSec, 0) : 0)) * 1000),
             videoCodec: container === 'mp4' ? 'MP4' : 'WebM',
             audio: !keepAudio ? { microphone: false, system: false }
               : audioChoice === 'keep' ? record.audio
@@ -1016,7 +1055,7 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
               ...(privacyOn ? [`${redactions.length} privacy region${redactions.length > 1 ? 's' : ''} applied.`] : []),
               ...(mixedIn.length ? [`${mixedIn.length} added audio clip${mixedIn.length > 1 ? 's' : ''} mixed in${audioChoice === 'added' ? ' (the recording’s own sound was left out)' : ''}.`] : []),
             ],
-            markers: keepChapters ? markers.filter((m) => !range || (m.timeMs / 1000 >= range.start && m.timeMs / 1000 <= range.end)).map((m) => ({ ...m, timeMs: m.timeMs - Math.round((range?.start ?? 0) * 1000) })) : [],
+            markers: keepChapters && !cutJoinOn ? markers.filter((m) => !range || (m.timeMs / 1000 >= range.start && m.timeMs / 1000 <= range.end)).map((m) => ({ ...m, timeMs: m.timeMs - Math.round((range?.start ?? 0) * 1000) })) : [],
           },
           result.blob,
         );
@@ -1071,6 +1110,11 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
             { value: 'trim', label: trim ? `Trimmed (${formatDuration((trim.end - trim.start) * 1000)})` : 'Trimmed', hint: trim ? 'The part you kept' : 'Trim it first', disabled: !trim },
           ]} />
           {useTrim && trim && <Checkbox checked={precise} onChange={setPrecise} label="Frame-accurate cut" description="Re-encodes so the cut lands exactly on your start time (slower)." />}
+          {(cuts.length > 0 || joins.length > 0) && (
+            <Checkbox checked={applyCutJoin} onChange={setApplyCutJoin}
+              label={[cuts.length ? `Cut out ${cuts.length} part${cuts.length > 1 ? 's' : ''}` : '', joins.length ? `join ${joins.length} video${joins.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and ').replace(/^j/, 'J')}
+              description="From the Cut & join tab. The video is re-encoded (slower); chapters are not written when parts are cut or joined." />
+          )}
         </ChoiceSection>
 
         <ChoiceSection title="Size and frame rate" icon={<Maximize2 size={14} aria-hidden />}>

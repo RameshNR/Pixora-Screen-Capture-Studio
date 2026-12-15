@@ -88,7 +88,8 @@ export function RecordingPanel({ settings, updateRec, updateFlow, activeTab, sta
             label={m.label}
             hint={m.hint}
             selected={rec.mode === m.mode}
-            disabled={busy}
+            // Chrome's own pages and the Web Store can't be recorded as a tab (Desktop still works).
+            disabled={busy || (m.mode === 'tab' && !activeTab.loading && !activeTab.capturable && rec.mode !== 'tab')}
             onSelect={() => updateRec({ mode: m.mode })}
           />
         ))}
@@ -147,7 +148,7 @@ export function RecordingPanel({ settings, updateRec, updateFlow, activeTab, sta
       )}
 
       {tabBlocked && !busy && (
-        <div className={styles.warn}>Chrome doesn’t allow recording this page as a tab. Choose Desktop to record it.</div>
+        <div className={styles.warn}>Chrome doesn’t allow recording this page as a tab. Choose Desktop, Camera Only{rec.mode === 'area' ? ' or “A screen / window” for the area' : ''} to record it.</div>
       )}
 
       {!busy && (

@@ -34,7 +34,10 @@ export function ScreenshotPanel({ settings, update, activeTab }: Props) {
   const flow = useFlowSession();
   const flowActive = flow?.status === 'recording' || flow?.status === 'paused';
   const tabId = activeTab.tab?.id;
+  /** Captures that script the page (Full Page, Selected Area, Flow Capture). */
   const blocked = !activeTab.capturable || tabId === undefined;
+  /** A picture of the visible part works on Chrome's own pages too; not on the Web Store. */
+  const visibleBlocked = activeTab.access === 'none' || tabId === undefined;
 
   async function capture(mode: ScreenshotMode, opts: { delaySeconds?: number; ocr?: boolean; scrollAreas?: ScrollAreaChoice[] } = {}) {
     if (tabId === undefined) return;
@@ -84,7 +87,7 @@ export function ScreenshotPanel({ settings, update, activeTab }: Props) {
   // Enter captures with the default mode (Settings › Screenshot › Default capture mode).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || blocked || busy || (e.target as HTMLElement).closest('button, input, [role="menu"], [role="dialog"]')) return;
+      if (e.key !== 'Enter' || busy || (settings.screenshot.defaultMode === 'visible' ? visibleBlocked : blocked) || (e.target as HTMLElement).closest('button, input, [role="menu"], [role="dialog"]')) return;
       e.preventDefault();
       void capture(settings.screenshot.defaultMode);
     };
@@ -132,12 +135,16 @@ export function ScreenshotPanel({ settings, update, activeTab }: Props) {
     <>
       {blocked && !activeTab.loading && (
         <div className={styles.warn} role="note">
-          Chrome doesn’t allow capturing this page (browser pages, the Web Store and the PDF viewer). Use <strong>Entire Screen &amp; App Window</strong> instead.
+          {visibleBlocked ? (
+            <>Chrome doesn’t allow capturing this page (the Web Store and other extensions’ pages). Use <strong>Entire Screen &amp; App Window</strong> instead.</>
+          ) : (
+            <>On Chrome’s own pages only the <strong>Visible Part</strong> can be captured. For more, use <strong>Entire Screen &amp; App Window</strong>.</>
+          )}
         </div>
       )}
       {flowActive && flow && <FlowRunning state={flow} />}
       <div className={styles.cards3}>
-        <CaptureModeCard icon={<AppWindow size={18} />} label="Visible Part" hint={keys['capture-visible'] || undefined} disabled={blocked || busy !== null} onClick={() => void capture('visible')} />
+        <CaptureModeCard icon={<AppWindow size={18} />} label="Visible Part" hint={keys['capture-visible'] || undefined} disabled={visibleBlocked || busy !== null} onClick={() => void capture('visible')} />
         <CaptureModeCard icon={<ScrollText size={18} />} label="Full Page" hint={keys['capture-full'] || undefined} disabled={blocked || busy !== null} onClick={() => void capture('full')} />
         <CaptureModeCard icon={<Crop size={18} />} label="Selected Area" hint={keys['capture-area'] || undefined} disabled={blocked || busy !== null} onClick={() => void capture('area')} />
       </div>
@@ -160,7 +167,7 @@ export function ScreenshotPanel({ settings, update, activeTab }: Props) {
           <ActionRow
             icon={<TimerReset size={17} />}
             label="Visible Part after Delay"
-            disabled={blocked}
+            disabled={visibleBlocked}
             ariaHasPopup
             onClick={toggle}
             trailing={
@@ -175,7 +182,7 @@ export function ScreenshotPanel({ settings, update, activeTab }: Props) {
       <ActionRow
         icon={<ScanText size={17} />}
         label="Take Screenshot & Extract Text"
-        disabled={blocked || busy !== null}
+        disabled={visibleBlocked || busy !== null}
         onClick={() => void capture('visible', { ocr: true })}
         trailing={<ChevronRight size={16} />}
       />

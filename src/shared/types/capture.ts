@@ -40,6 +40,9 @@ export interface CaptureRecord {
   audioClips?: import('@/recording/services/audio-clips').AudioClip[];
   /** Volume of the recording's own sound in exports (0–1, default 1). */
   sourceVolume?: number;
+  /** Video editor › Cut & join: parts cut out (seconds), and other videos joined (files under `join:<id>:<clip>` in blobs). */
+  cuts?: import('@/recording/services/join-service').CutRange[];
+  joins?: Array<Omit<import('@/recording/services/join-service').JoinClip, 'file'>>;
 }
 
 export interface PixelRect {
