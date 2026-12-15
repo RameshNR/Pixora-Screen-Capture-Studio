@@ -466,9 +466,16 @@
 
 /* The screenshot editor normally fills the window; inside the Flow Editor it fills this frame. */
 /* (Not the busy pill: it is a small floating status, not a page.) */
-.editorFrame > :not([role='status']) {
+.editorFrame > :not([role='status']),
+.editorFrame > .editorLayer > * {
   position: absolute !important;
   inset: 0 !important;
+}
+
+/* Each image's editor (the one left behind stays on top for a moment while switching). */
+.editorLayer {
+  position: absolute;
+  inset: 0;
 }
 
 .originalImg {

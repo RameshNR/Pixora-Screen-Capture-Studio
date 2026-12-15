@@ -96,6 +96,15 @@ export class VideoCompositor {
   private spare: HeldFrame[] = [];
   private lag = 0;
   private lagAt = -Infinity;
+  /** Since when the page has stood still (no delay to make up for then). */
+  private stillSince: number | null = null;
+  /**
+   * The computer can't keep up with holding frames back (Remote Desktop, slow machines): frames are
+   * sent straight on for the rest of the recording. Holding back made the mouse lag behind and move
+   * slowly in whole-screen recordings.
+   */
+  private noHold = false;
+  private holdLoad = { start: performance.now(), frames: 0, ms: 0, overs: 0 };
   private lastOut = -Infinity;
   private shotAt = 0;
   /** A new picture, fitted on the next look. */
@@ -371,7 +380,7 @@ export class VideoCompositor {
    * is drawn under the bar is a moment old and visibly off from the page around it.
    */
   private inStep(frame: VideoFrame): VideoFrame[] {
-    const keep = this.shot?.live && this.shotOk ? MAX_LAG + 1 : 1;
+    const keep = this.shot?.live && this.shotOk && !this.noHold ? MAX_LAG + 1 : 1;
     if (keep === 1) {
       // Nothing to wait for: straight through, nothing kept open (Chrome's capture has few frames to lend).
       this.lag = 0;
@@ -440,11 +449,40 @@ export class VideoCompositor {
     let best = 0;
     for (let i = 1; i < scores.length; i++) if (scores[i]! < scores[best]!) best = i;
     const spread = Math.max(...scores) - scores[best]!;
-    if (spread >= 4 && scores[best]! <= SHOT_FITS * 1.5) this.lag = best;
+    const now = performance.now();
+    if (spread >= 4) {
+      this.stillSince = null;
+      if (scores[best]! <= SHOT_FITS * 1.5) this.lag = best;
+    } else {
+      // The page stands still: nothing to wait for, so the screen (and the mouse) is shown at once
+      // again. The delay used to stay after a scroll for the rest of the recording.
+      this.stillSince ??= now;
+      if (now - this.stillSince > 1000) this.lag = 0;
+    }
   }
 
   private measure(ms: number): void {
     const budget = 1000 / Math.max(1, this.options.fps ?? 30);
+    // Holding frames back costs a copy of each one: when frames take most of their time, stop it.
+    if (!this.noHold && this.held.length) {
+      const w = this.holdLoad;
+      w.frames++;
+      w.ms += ms;
+      const now = performance.now();
+      if (now - w.start >= 1000) {
+        if (w.frames && w.ms / w.frames > budget * 0.6) w.overs++;
+        else w.overs = 0;
+        // Two slow seconds in a row, or fewer than half the frames arriving.
+        if (w.overs >= 2 || (w.frames < (this.options.fps ?? 30) / 2 && w.ms / Math.max(1, w.frames) > budget * 0.3)) {
+          this.noHold = true;
+          this.lag = 0;
+          logger.warn('screen recording: too slow to hold frames back for the page under the sharing bar; sending them straight on');
+        }
+        this.holdLoad = { start: now, frames: 0, ms: 0, overs: w.overs };
+      }
+    } else if (!this.held.length) {
+      this.holdLoad = { start: performance.now(), frames: 0, ms: 0, overs: 0 };
+    }
     this.load.frames++;
     this.load.totalMs += ms;
     if (ms > budget) this.load.slow++;

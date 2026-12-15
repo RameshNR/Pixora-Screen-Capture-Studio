@@ -1,0 +1,170 @@
+.addRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--c-border-strong);
+  border-radius: 9px;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.recording {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #e5484d 45%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, #e5484d 10%, transparent);
+  font-size: 13px;
+}
+
+.recDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e5484d;
+  animation: recPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes recPulse {
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recDot { animation: none; }
+}
+
+.meter {
+  flex: 1 1 80px;
+  height: 6px;
+  min-width: 80px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+  overflow: hidden;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  background: #30a46c;
+  transition: width 80ms linear;
+}
+
+.volumeRow {
+  display: grid;
+  grid-template-columns: auto minmax(60px, 1fr) 42px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.volumeLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--c-text-secondary);
+}
+
+.volumeValue {
+  font: 600 11.5px/1 ui-monospace, Consolas, monospace;
+  text-align: right;
+  color: var(--c-text-secondary);
+}
+
+.clips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.clip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+}
+
+.clipOn {
+  border-color: var(--c-primary);
+  background: var(--c-primary-soft);
+}
+
+.clipHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.clipIcon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: #fff;
+}
+
+.clipName {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.clipName:hover,
+.clipName:focus {
+  border-color: var(--c-border);
+  background: var(--c-bg);
+}
+
+.clipTimes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font: 600 12px/1.4 ui-monospace, Consolas, monospace;
+}
+
+.clipLen {
+  color: var(--c-text-secondary);
+}
+
+.clipTimes > button {
+  margin-left: auto;
+}
+
+.fades {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+/* A sound wave look on the timeline bars. */
+.audioBar {
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.28) 0 2px, transparent 2px 5px) !important;
+  background-blend-mode: overlay;
+}

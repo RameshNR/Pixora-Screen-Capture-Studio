@@ -36,6 +36,10 @@ export interface CaptureRecord {
   /** Advanced Video Editor: timed drawings with animations / effects, and a watermark for the whole video. */
   overlays?: import('@/recording/services/video-overlays').StoredOverlay[];
   videoWatermark?: import('@/editor/types').Watermark | null;
+  /** Video page: audio files and voice-overs added to the video, mixed in when exporting. */
+  audioClips?: import('@/recording/services/audio-clips').AudioClip[];
+  /** Volume of the recording's own sound in exports (0–1, default 1). */
+  sourceVolume?: number;
 }
 
 export interface PixelRect {

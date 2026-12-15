@@ -17,6 +17,13 @@ describe('codec selection', () => {
     expect(sel?.audioCodec).toBe('aac');
   });
 
+  it('MP4 prefers avc3 (settings in the stream) so frames that change mid-recording are fine; avc1 otherwise', () => {
+    const both = supports(['video/mp4;codecs=avc3.640033,mp4a.40.2', 'video/mp4;codecs=avc1.640033,mp4a.40.2']);
+    expect(selectMimeType('mp4', 'auto', 'auto', true, both)?.mimeType).toBe('video/mp4;codecs=avc3.640033,mp4a.40.2');
+    expect(selectMimeType('mp4', 'auto', 'auto', true, supports(['video/mp4;codecs=avc1.640033,mp4a.40.2']))?.mimeType).toBe('video/mp4;codecs=avc1.640033,mp4a.40.2');
+    expect(describeMime('video/mp4;codecs=avc3.640033,mp4a.40.2')).toBe('MP4 · H.264 + AAC');
+  });
+
   it('falls back from MP4 to WebM with an explanation', () => {
     const sel = selectMimeType('mp4', 'auto', 'auto', false, supports(['video/webm;codecs=vp8']));
     expect(sel?.container).toBe('webm');

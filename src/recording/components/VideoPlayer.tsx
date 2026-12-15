@@ -34,10 +34,14 @@ interface Props {
   onTime?: (seconds: number, playing: boolean) => void;
   /** Drawn exactly over the video picture (e.g. privacy-region previews). */
   overlay?: (box: { width: number; height: number }) => ReactNode;
+  /** How loud the recording's own sound plays (0–1), under the player's volume. */
+  sourceGain?: number;
+  /** The player's volume (0 when muted): added audio follows it. */
+  onVolume?: (volume: number) => void;
 }
 
 /** Custom player: play/pause, seek, volume, speed, fullscreen and an optional trim range. */
-export const VideoPlayer = forwardRef<VideoPlayerHandle, Props>(function VideoPlayer({ src, knownDurationSec, trim, onTrimChange, onDuration, hasAudio = true, markers = [], onTime, overlay }, ref) {
+export const VideoPlayer = forwardRef<VideoPlayerHandle, Props>(function VideoPlayer({ src, knownDurationSec, trim, onTrimChange, onDuration, hasAudio = true, markers = [], onTime, overlay, sourceGain = 1, onVolume }, ref) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -140,11 +144,12 @@ export const VideoPlayer = forwardRef<VideoPlayerHandle, Props>(function VideoPl
 
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.volume = volume;
+      videoRef.current.volume = Math.max(0, Math.min(1, volume * sourceGain));
       videoRef.current.muted = muted || !hasAudio;
       videoRef.current.playbackRate = rate;
     }
-  }, [volume, muted, rate, hasAudio]);
+    onVolume?.(muted || !hasAudio ? 0 : volume);
+  }, [volume, muted, rate, hasAudio, sourceGain, onVolume]);
 
   async function toggleFullscreen() {
     if (document.fullscreenElement) await document.exitFullscreen();

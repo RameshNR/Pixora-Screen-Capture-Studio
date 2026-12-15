@@ -1,8 +1,9 @@
 import {
-  ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_LOW, QUALITY_MEDIUM, QUALITY_VERY_HIGH,
+  ALL_FORMATS, AudioSample, AudioSampleSource, BlobSource, BufferTarget, Conversion, getFirstEncodableAudioCodec, Input, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_LOW, QUALITY_MEDIUM, QUALITY_VERY_HIGH,
   QUALITY_VERY_LOW, Quality, WebMOutputFormat,
 } from 'mediabunny';
 import { autoVideoBitrate } from './codec-service';
+import { decodeClips, limit, MIX_RATE, mixClipsInto, mixNeeded, type AudioMix, type DecodedClip } from './audio-clips';
 import type { Marker, VideoContainer, VideoRedaction } from '@/shared/types';
 import { chaptersText } from './chapters';
 import { applyRedactions, activeRedactions } from './redaction';
@@ -42,6 +43,8 @@ export interface ExportOptions {
   watermark?: Watermark | null;
   /** Chapters, written into the file's description / comment metadata. */
   chapters?: Marker[];
+  /** Added audio (uploaded files, voice-overs) mixed with the recording's sound, and that sound's volume. */
+  audioMix?: AudioMix | null;
 }
 
 export type VideoQuality = 'very-high' | 'high' | 'medium' | 'low' | 'very-low';
@@ -94,11 +97,34 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
   /** Frames are being re-encoded, so progress is counted frame by frame. */
   let countsFrames = false;
 
+  // Added audio: mixed into the recording's own sound, or (no sound to keep) written as a track of its own.
+  const offset0 = options.trimStart ?? 0;
+  const mix = !options.removeAudio && mixNeeded(options.audioMix, offset0, options.trimEnd ?? Infinity) ? options.audioMix! : null;
+  let decoded: DecodedClip[] = [];
+  if (mix) {
+    try {
+      decoded = await decodeClips(mix.clips, MIX_RATE, offset0, options.trimEnd ?? Infinity);
+    } catch (err) {
+      throw new AppError('conversion-failed', `An added audio clip can’t be read: ${String(err)}`);
+    }
+  }
+  const sourceAudio = mix ? await input.getPrimaryAudioTrack().catch(() => null) : null;
+  const mixIntoSource = Boolean(mix && sourceAudio && mix.sourceVolume > 0);
+  /** The recording's sound is dropped and the added audio becomes the only audio track. */
+  const ownAudio = Boolean(mix && !mixIntoSource && decoded.length);
+  const dropSource = options.removeAudio || Boolean(mix && !mixIntoSource);
+  const chapterTags = (base: import('mediabunny').MetadataTags) => {
+    const text = chaptersText(options.chapters!, options.trimStart ?? 0, options.trimEnd ?? Infinity);
+    return text ? { ...base, description: text, comment: text } : base;
+  };
+
   let conversion: Conversion;
+  let audioSource: AudioSampleSource | null = null;
   try {
     conversion = await Conversion.init({
       input,
       output,
+      ...(ownAudio ? { composable: true } : {}),
       ...(trim ? { trim } : {}),
       video: async (track) => {
         const size = scaledSize(track.displayWidth, track.displayHeight, options.resolution);
@@ -140,17 +166,29 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
             : {}),
         };
       },
-      ...(options.chapters?.length
+      ...(options.chapters?.length && !ownAudio ? { tags: chapterTags } : {}),
+      ...(dropSource ? { audio: { discard: true } } : {}),
+      ...(mixIntoSource
         ? {
-            tags: (input: import('mediabunny').MetadataTags) => {
-              const text = chaptersText(options.chapters!, options.trimStart ?? 0, options.trimEnd ?? Infinity);
-              return text ? { ...input, description: text, comment: text } : input;
+            audio: {
+              numberOfChannels: 2,
+              forceTranscode: true,
+              process: (sample: AudioSample) => mixSample(sample, mix!.sourceVolume, offset0, decoded),
             },
           }
         : {}),
-      ...(options.removeAudio ? { audio: { discard: true } } : {}),
       showWarnings: false,
     });
+    if (ownAudio) {
+      // A composable conversion leaves the file's tags, its start and its end to us.
+      const { creationTime: _, ...tags } = await input.getMetadataTags().catch(() => ({} as import('mediabunny').MetadataTags));
+      output.setMetadataTags(options.chapters?.length ? chapterTags(tags) : tags);
+      const codec = await getFirstEncodableAudioCodec(format.getSupportedAudioCodecs(), { numberOfChannels: 2, sampleRate: MIX_RATE });
+      if (!codec) throw new Error('This browser can’t encode audio for this format');
+      audioSource = new AudioSampleSource({ codec, bitrate: QUALITY_HIGH });
+      output.addAudioTrack(audioSource);
+      await output.start();
+    }
   } catch (err) {
     throw new AppError('conversion-failed', String(err));
   }
@@ -165,11 +203,21 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
   const reencoded = conversion.utilizedTracks.some((t) => t.type === 'video') && (transformed || !(await sameVideoCodecFamily(input, options.container)));
   // Copied (not re-encoded) video has no frames to count: follow the packets instead.
   if (options.onProgress && !countsFrames) conversion.onProgress = (p) => options.onProgress?.(p * ENCODE_SHARE);
-  const abort = () => void conversion.cancel();
+  const abort = () => {
+    void conversion.cancel();
+    if (audioSource) void output.cancel();
+  };
   options.signal?.addEventListener('abort', abort, { once: true });
   try {
-    await conversion.execute();
+    if (audioSource) {
+      const src = audioSource;
+      await Promise.all([conversion.execute(), feedAudio(src, totalSec, offset0, decoded, options.signal)]);
+      await output.finalize();
+    } else {
+      await conversion.execute();
+    }
   } catch (err) {
+    if (audioSource && output.state !== 'canceled' && output.state !== 'finalized') void output.cancel();
     if (options.signal?.aborted) throw new AppError('cancelled');
     throw new AppError('conversion-failed', String(err));
   } finally {
@@ -179,6 +227,43 @@ export async function exportVideo(source: Blob, options: ExportOptions): Promise
   if (!buffer) throw new AppError('conversion-failed', 'Empty output');
   const mimeType = options.container === 'mp4' ? 'video/mp4' : 'video/webm';
   return { blob: new Blob([buffer], { type: mimeType }), mimeType, reencoded };
+}
+
+/** The recording's sound at `sourceVolume` with the added clips mixed in (`offset`: the trim start). */
+function mixSample(sample: AudioSample, sourceVolume: number, offset: number, clips: DecodedClip[]): AudioSample {
+  const n = sample.numberOfFrames;
+  const chs = sample.numberOfChannels;
+  const data = new Float32Array(n * chs);
+  const planes: Float32Array[] = [];
+  for (let c = 0; c < chs; c++) {
+    const plane = data.subarray(c * n, (c + 1) * n);
+    sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+    if (sourceVolume !== 1) for (let i = 0; i < n; i++) plane[i] = plane[i]! * sourceVolume;
+    planes.push(plane);
+  }
+  mixClipsInto(planes, sample.sampleRate, sample.timestamp + offset, clips);
+  limit(planes);
+  return new AudioSample({ data, format: 'f32-planar', numberOfChannels: chs, sampleRate: sample.sampleRate, timestamp: sample.timestamp });
+}
+
+/** Writes the added clips as the file's only sound: one second at a time, silence between clips. */
+async function feedAudio(source: AudioSampleSource, totalSec: number, offset: number, clips: DecodedClip[], signal?: AbortSignal): Promise<void> {
+  const total = Math.round(totalSec * MIX_RATE);
+  for (let at = 0; at < total; at += MIX_RATE) {
+    if (signal?.aborted) return;
+    const n = Math.min(MIX_RATE, total - at);
+    const data = new Float32Array(n * 2);
+    const planes = [data.subarray(0, n), data.subarray(n)];
+    mixClipsInto(planes, MIX_RATE, at / MIX_RATE + offset, clips);
+    limit(planes);
+    const sample = new AudioSample({ data, format: 'f32-planar', numberOfChannels: 2, sampleRate: MIX_RATE, timestamp: at / MIX_RATE });
+    try {
+      await source.add(sample);
+    } finally {
+      sample.close();
+    }
+  }
+  source.close();
 }
 
 async function sameVideoCodecFamily(input: Input, container: VideoContainer): Promise<boolean> {

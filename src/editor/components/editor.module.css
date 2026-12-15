@@ -2241,6 +2241,8 @@
 
 /* Full screen: the editor area (picture and bar) with a strip of the other open images on top. */
 .fsRoot { height: 100%; width: 100%; }
+/* Each open image's editor (the one left behind stays on top for a moment while switching). */
+.editorLayer { position: absolute; inset: 0; }
 .fsRoot:fullscreen { background: var(--c-editor-canvas); }
 /* Full screen, several images: the strip on the left, the controls on the right (same row). */
 .canvasControls:has(> .strip) { justify-content: space-between; gap: 12px; }

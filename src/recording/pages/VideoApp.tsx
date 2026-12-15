@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChoiceCards, ChoiceSection } from '@/shared/components/ChoiceCards';
-import { Check, ChevronDown, Clapperboard, Clock, Copy, Download, EyeOff, FastForward, FileOutput, FileVideo, FolderOpen, History, Images, ListOrdered, Pencil, Play, Rewind, Save, Trash2, Upload, VolumeX, Volume2, Globe, Scissors, Maximize2, Gauge, Layers, Workflow, X } from 'lucide-react';
+import { Check, ChevronDown, Clapperboard, Clock, Copy, Download, EyeOff, FastForward, FileOutput, FileVideo, FolderOpen, History, Images, ListOrdered, Mic, Music, Pencil, Play, Rewind, Save, Trash2, Upload, VolumeX, Volume2, Globe, Scissors, Maximize2, Gauge, Layers, Workflow, X } from 'lucide-react';
 import type { AppErrorInfo, CaptureRecord, HardwareAcceleration, Marker, VideoContainer, VideoRedaction } from '@/shared/types';
 import { ChaptersPanel, PrivacyPanel, RedactionPreview, TrimEditor } from '../components/VideoTools';
 import { FramesPanel } from '../components/FramesPanel';
@@ -42,6 +42,8 @@ import { generateVideoThumbnail } from '../services/thumbnail';
 import { RESOLUTIONS, scaledSize } from '../services/video-size';
 import type { VideoQuality } from '../services/export-service';
 import { VideoPlayer, type TrimRange, type VideoPlayerHandle } from '../components/VideoPlayer';
+import { AudioPanel, AudioTracks, useAudioPreview } from '../components/AudioPanel';
+import { audibleClips, type AudioClip } from '../services/audio-clips';
 import { TopBar } from './TopBar';
 import styles from './video.module.css';
 
@@ -81,7 +83,13 @@ export function VideoApp() {
   const [playing, setPlaying] = useState(false);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [regions, setRegions] = useState<VideoRedaction[]>([]);
-  const [sideTab, setSideTab] = useState<'details' | 'chapters' | 'privacy' | 'frames' | 'overlays'>('details');
+  const [sideTab, setSideTab] = useState<'details' | 'chapters' | 'privacy' | 'frames' | 'overlays' | 'audio'>('details');
+  /** Added audio (uploaded files, voice-overs), the recording's own volume, and the selected clip. */
+  const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
+  const [sourceVolume, setSourceVolume] = useState(1);
+  const [selectedClip, setSelectedClip] = useState<string | null>(null);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [masterVolume, setMasterVolume] = useState(1);
   /** Advanced Video Editor: drawings on the video (timed, animated) and a watermark. */
   const [overlays, setOverlays] = useState<VideoOverlay[]>([]);
   const [videoWatermark, setVideoWatermark] = useState<Watermark | null>(null);
@@ -176,6 +184,8 @@ export function VideoApp() {
       setRegions(rec.redactions ?? []);
       setOverlays(await fromStored(rec.overlays));
       setVideoWatermark(rec.videoWatermark ?? null);
+      setAudioClips(rec.audioClips ?? []);
+      setSourceVolume(rec.sourceVolume ?? 1);
       const stepCount = rec.linkedFlowId ? ((await getFlow(rec.linkedFlowId).catch(() => null))?.items.length ?? 0) : 0;
       setFlowSteps(stepCount);
       if (stepCount) setSideTab('frames');
@@ -200,13 +210,13 @@ export function VideoApp() {
   useEffect(() => {
     if (!metaLoaded.current || !record) return;
     const t = setTimeout(() => {
-      void (async () => updateCapture(record.id, { markers, redactions: regions, overlays: await toStored(overlays), videoWatermark }))()
+      void (async () => updateCapture(record.id, { markers, redactions: regions, overlays: await toStored(overlays), videoWatermark, audioClips, sourceVolume }))()
         .then(() => setSaved(true), () => undefined);
     }, 400);
     setSaved(false);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markers, regions, overlays, videoWatermark]);
+  }, [markers, regions, overlays, videoWatermark, audioClips, sourceVolume]);
 
   // Draw tab open and the video paused: the image editor covers the video picture (that frame).
   const editing = advanced && sideTab === 'overlays' && !playing && Boolean(settings && record);
@@ -309,7 +319,7 @@ export function VideoApp() {
   });
 
   /* ------------------------------ undo / redo / history ------------------------------ */
-  const snapshot = useMemo<VideoSnapshot>(() => ({ overlays, watermark: videoWatermark, markers, regions, trim }), [overlays, videoWatermark, markers, regions, trim]);
+  const snapshot = useMemo<VideoSnapshot>(() => ({ overlays, watermark: videoWatermark, markers, regions, trim, audioClips, sourceVolume }), [overlays, videoWatermark, markers, regions, trim, audioClips, sourceVolume]);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const [history, setHistory] = useState<VideoHistory | null>(null);
@@ -341,6 +351,8 @@ export function VideoApp() {
     setMarkers(s.markers);
     setRegions(s.regions);
     setTrim(s.trim);
+    setAudioClips(s.audioClips ?? []);
+    setSourceVolume(s.sourceVolume ?? 1);
     setSelectedAnnotation((id) => (id && s.overlays.some((o) => o.annotation.id === id) ? id : null));
     setDrawRev((r) => r + 1);
   }, [saveHistory]);
@@ -366,6 +378,8 @@ export function VideoApp() {
     setTime(t);
     setPlaying(p);
   }, []);
+  // Added audio plays with the video (silent while a voice-over is recorded, so the microphone doesn't hear it).
+  useAudioPreview(audioClips, playerRef, masterVolume, voiceRecording);
 
   const download = useCallback(
     async (saveAs: boolean, data?: Blob, name?: string) => {
@@ -491,6 +505,7 @@ export function VideoApp() {
       { id: 'frames', label: flowSteps ? `Flow steps (${flowSteps})` : 'Frames', icon: <Images size={14} />, separatorBefore: true, onSelect: () => { setSideTab('frames'); if (flowSteps) setFocusSteps((n) => n + 1); } },
       { id: 'chapters', label: 'Chapters', icon: <ListOrdered size={14} />, onSelect: () => setSideTab('chapters') },
       { id: 'privacy', label: 'Privacy', icon: <EyeOff size={14} />, onSelect: () => setSideTab('privacy') },
+      { id: 'audio', label: 'Add audio or voice-over', icon: <Music size={14} />, onSelect: () => setSideTab('audio') },
       { id: 'open', label: 'Open video…', icon: <Upload size={14} />, separatorBefore: true, onSelect: () => void chrome.tabs.create({ url: chrome.runtime.getURL('video.html?import=1') }) },
       { id: 'recent', label: 'Recent captures', icon: <History size={14} />, onSelect: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#history') }) },
     ];
@@ -596,7 +611,9 @@ export function VideoApp() {
             trim={trim}
             onTrimChange={setTrim}
             onDuration={setDuration}
-            hasAudio={hasAudio}
+            hasAudio={hasAudio || audioClips.length > 0}
+            sourceGain={hasAudio ? sourceVolume : 1}
+            onVolume={setMasterVolume}
             markers={markers}
             onTime={onTime}
             overlay={(box) => (
@@ -659,11 +676,19 @@ export function VideoApp() {
             player={playerRef}
             markers={markers}
             onExport={() => setExportOpen(true)}
-            tracks={advanced ? (
-              <OverlayTracks overlays={overlays} duration={duration} time={time} selectedId={selectedAnnotation} onChange={setOverlays}
-                onSelect={showOverlay}
-                onDelete={deleteOverlay}
-                onAdd={() => pickTool('text')} />
+            tracks={advanced || audioClips.length > 0 ? (
+              <>
+                {audioClips.length > 0 && (
+                  <AudioTracks clips={audioClips} duration={duration} time={time} selectedId={selectedClip} onChange={setAudioClips}
+                    onSelect={(clipId) => { setSelectedClip(clipId); setSideTab('audio'); }} />
+                )}
+                {advanced && (
+                  <OverlayTracks overlays={overlays} duration={duration} time={time} selectedId={selectedAnnotation} onChange={setOverlays}
+                    onSelect={showOverlay}
+                    onDelete={deleteOverlay}
+                    onAdd={() => pickTool('text')} />
+                )}
+              </>
             ) : undefined}
           />
         </section>
@@ -676,6 +701,7 @@ export function VideoApp() {
               ...(advanced ? [['overlays', 'Annotations', overlays.length] as const] : []),
               ['chapters', 'Chapters', markers.length],
               ...(!advanced ? [['privacy', 'Privacy', regions.length] as const] : []),
+              ['audio', 'Audio', audioClips.length],
               // Steps of the recording's flow plus the frames added by hand.
               ['frames', 'Frames', flowSteps + frameCount],
             ] as const).map(([id, label, count]) => (
@@ -733,6 +759,23 @@ export function VideoApp() {
               )}
             </div>
           )}
+          {sideTab === 'audio' && <>
+            <h2 className={styles.sideTitle}>Audio</h2>
+            <AudioPanel
+              clips={audioClips}
+              onChange={setAudioClips}
+              sourceVolume={sourceVolume}
+              onSourceVolume={setSourceVolume}
+              hasSourceAudio={hasAudio}
+              time={time}
+              duration={duration}
+              player={playerRef}
+              micDeviceId={settings?.recording.micDeviceId}
+              selectedId={selectedClip}
+              onSelect={setSelectedClip}
+              onRecording={setVoiceRecording}
+            />
+          </>}
           {sideTab === 'privacy' && <>
             {advanced && <h2 className={styles.sideTitle}>Privacy</h2>}
             <PrivacyPanel regions={regions} onChange={setRegions} time={time} duration={duration} player={playerRef} />
@@ -801,6 +844,8 @@ export function VideoApp() {
         source={blob}
         record={record}
         hasAudio={hasAudio}
+        audioClips={audioClips}
+        sourceVolume={sourceVolume}
         markers={markers}
         redactions={regions}
         trim={trim}
@@ -860,6 +905,8 @@ interface ExportProps {
   source: Blob;
   record: CaptureRecord;
   hasAudio: boolean;
+  audioClips: AudioClip[];
+  sourceVolume: number;
   markers: Marker[];
   redactions: VideoRedaction[];
   trim: TrimRange | null;
@@ -869,13 +916,20 @@ interface ExportProps {
 }
 
 type QualityChoice = 'original' | VideoQuality;
+/** Sound of the export: as recorded, the recording with the added audio, only the added audio, or none. */
+type AudioChoice = 'keep' | 'mix' | 'added' | 'remove';
 
-function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
+function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose, source, record, hasAudio, audioClips, sourceVolume, markers, redactions, trim, duration, onDownload, onSaved }: ExportProps) {
   const toast = useToast();
   const sourceContainer: VideoContainer = record.mimeType.includes('mp4') ? 'mp4' : 'webm';
   const [container, setContainer] = useState<VideoContainer>(sourceContainer === 'webm' ? 'mp4' : 'webm');
   const [useTrim, setUseTrim] = useState(Boolean(trim));
-  const [keepAudio, setKeepAudio] = useState(true);
+  const added = audibleClips(audioClips).length;
+  const [picked, setAudioChoice] = useState<AudioChoice | null>(null);
+  // Choices this video has; the default mixes in the added audio when there is some.
+  const audioChoices: AudioChoice[] = [...(hasAudio ? ['keep' as const] : []), ...(added && hasAudio ? ['mix' as const] : []), ...(added ? ['added' as const] : []), 'remove'];
+  const audioChoice: AudioChoice = picked && audioChoices.includes(picked) ? picked : audioChoices.includes('mix') ? 'mix' : audioChoices[0]!;
+  const keepAudio = audioChoice !== 'remove';
   const [resolution, setResolution] = useState(0);
   const [quality, setQuality] = useState<QualityChoice>('original');
   const [frameRate, setFrameRate] = useState(0);
@@ -919,7 +973,10 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
         onStage: setPhase,
         signal: abortRef.current.signal,
         hardwareAcceleration: hardwareAcceleration === 'auto' ? 'no-preference' : hardwareAcceleration,
-        removeAudio: !keepAudio || !hasAudio,
+        removeAudio: !keepAudio,
+        audioMix: audioChoice === 'mix' ? { clips: audioClips, sourceVolume }
+          : audioChoice === 'added' ? { clips: audioClips, sourceVolume: 0 }
+            : audioChoice === 'keep' && sourceVolume !== 1 ? { clips: [], sourceVolume } : null,
         resolution: resolution || null,
         quality: quality === 'original' ? null : quality,
         frameRate: frameRate || null,
@@ -931,7 +988,8 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
       });
       setPhase('saving');
       const sizeTag = out.scaled ? ` (${Math.min(out.width, out.height)}p)` : '';
-      const suffix = `${range ? ' (trimmed)' : ''}${sizeTag}${keepAudio && hasAudio ? '' : ' (no audio)'}`;
+      const suffix = `${range ? ' (trimmed)' : ''}${sizeTag}${keepAudio ? '' : ' (no audio)'}`;
+      const mixedIn = audioChoice === 'mix' || audioChoice === 'added' ? audibleClips(audioClips, range?.start ?? 0, range?.end ?? Infinity) : [];
       // Append the extension directly: names often contain dots (times like 22.00.46).
       const name = `${stripExtension(record.name)}${suffix}.${container}`;
       if (keepInHistory) {
@@ -945,10 +1003,19 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
             fps: frameRate || record.fps,
             durationMs: Math.round(((range ? range.end - range.start : duration) || (record.durationMs ?? 0) / 1000) * 1000),
             videoCodec: container === 'mp4' ? 'MP4' : 'WebM',
-            audio: keepAudio && hasAudio ? record.audio : { microphone: false, system: false },
+            audio: !keepAudio ? { microphone: false, system: false }
+              : audioChoice === 'keep' ? record.audio
+                : {
+                    microphone: mixedIn.some((c) => c.kind === 'voice') || (audioChoice === 'mix' && Boolean(record.audio?.microphone)),
+                    system: mixedIn.some((c) => c.kind === 'file') || (audioChoice === 'mix' && (record.audio?.system ?? hasAudio)),
+                  },
             thumbnail: record.thumbnail,
             sourceTitle: record.sourceTitle,
-            notes: [`Exported from “${record.name}”.`, ...(privacyOn ? [`${redactions.length} privacy region${redactions.length > 1 ? 's' : ''} applied.`] : [])],
+            notes: [
+              `Exported from “${record.name}”.`,
+              ...(privacyOn ? [`${redactions.length} privacy region${redactions.length > 1 ? 's' : ''} applied.`] : []),
+              ...(mixedIn.length ? [`${mixedIn.length} added audio clip${mixedIn.length > 1 ? 's' : ''} mixed in${audioChoice === 'added' ? ' (the recording’s own sound was left out)' : ''}.`] : []),
+            ],
             markers: keepChapters ? markers.filter((m) => !range || (m.timeMs / 1000 >= range.start && m.timeMs / 1000 <= range.end)).map((m) => ({ ...m, timeMs: m.timeMs - Math.round((range?.start ?? 0) * 1000) })) : [],
           },
           result.blob,
@@ -1039,10 +1106,12 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
         </ChoiceSection>
 
         <ChoiceSection title="Audio" icon={<Volume2 size={14} aria-hidden />}>
-          {hasAudio ? (
-            <ChoiceCards label="Audio" value={keepAudio ? 'keep' : 'remove'} onChange={(v) => setKeepAudio(v === 'keep')} options={[
-              { value: 'keep', label: 'Keep audio', hint: 'Sound as recorded', icon: <Volume2 size={18} /> },
-              { value: 'remove', label: 'Remove audio', hint: 'A silent video', icon: <VolumeX size={18} /> },
+          {audioChoices.length > 1 ? (
+            <ChoiceCards<AudioChoice> label="Audio" value={audioChoice} onChange={setAudioChoice} options={[
+              ...(audioChoices.includes('keep') ? [{ value: 'keep' as const, label: added ? 'Recording only' : 'Keep audio', hint: added ? 'Without the added audio' : 'Sound as recorded', icon: <Volume2 size={18} /> }] : []),
+              ...(audioChoices.includes('mix') ? [{ value: 'mix' as const, label: 'Recording + added', hint: `${added} clip${added > 1 ? 's' : ''} mixed in`, icon: <Music size={18} /> }] : []),
+              ...(audioChoices.includes('added') ? [{ value: 'added' as const, label: 'Added audio only', hint: hasAudio ? 'Replaces the recording’s sound' : `${added} clip${added > 1 ? 's' : ''}`, icon: <Mic size={18} /> }] : []),
+              { value: 'remove' as const, label: 'Remove audio', hint: 'A silent video', icon: <VolumeX size={18} /> },
             ]} />
           ) : (
             <div className={styles.noAudioNote} role="note">
@@ -1062,7 +1131,7 @@ function ExportDialog({ overlays, watermark, hardwareAcceleration, open, onClose
         )}
         <div className={styles.exportSummary} aria-label="Output summary">
           Output: {out.width && out.height ? `${out.width} × ${out.height}` : 'original size'} · {container === 'mp4' ? 'MP4' : 'WebM'}
-          {frameRate ? ` · ${frameRate} fps` : ''} · {keepAudio && hasAudio ? 'with audio' : 'no audio'}
+          {frameRate ? ` · ${frameRate} fps` : ''} · {!keepAudio ? 'no audio' : audioChoice === 'mix' ? 'audio + added audio' : audioChoice === 'added' ? 'added audio only' : 'with audio'}
         </div>
         <InlineNotice>
           {container === sourceContainer && !transforms

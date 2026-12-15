@@ -3,12 +3,14 @@
   inset: 0;
   z-index: 40;
   background: rgba(10, 14, 22, 0.35);
+  user-select: none;
 }
 
 .area {
   position: fixed;
   cursor: crosshair;
   outline: 1px dashed rgba(255, 255, 255, 0.6);
+  touch-action: none;
 }
 
 .sel {
@@ -18,6 +20,26 @@
   box-shadow: 0 0 0 9999px rgba(10, 14, 22, 0.45);
   pointer-events: none;
 }
+
+/* Handles on the corners and edges: the area can be resized from them (or moved from inside). */
+.handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #fff;
+  border: 2px solid #4f8df7;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+.h_nw { left: 0; top: 0; }
+.h_n { left: 50%; top: 0; }
+.h_ne { left: 100%; top: 0; }
+.h_e { left: 100%; top: 50%; }
+.h_se { left: 100%; top: 100%; }
+.h_s { left: 50%; top: 100%; }
+.h_sw { left: 0; top: 100%; }
+.h_w { left: 0; top: 50%; }
 
 .dims {
   position: absolute;
@@ -32,18 +54,27 @@
   white-space: nowrap;
 }
 
+/*
+ * At the top: Chrome's own "… is sharing your screen" bar sits at the bottom of the screen and
+ * covered this bar there.
+ */
 .bar {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  top: 12px;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   padding: 8px 10px 8px 16px;
   border-radius: 12px;
   background: var(--c-bg-elevated);
   box-shadow: var(--shadow-md);
+  z-index: 2;
 }
 
 .title {
@@ -51,4 +82,54 @@
   font-weight: 600;
   margin-right: 8px;
   color: var(--c-text);
+}
+
+/* How to choose the area (shown until the first drag, or "Got it"). */
+.intro {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  width: min(420px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  box-shadow: var(--shadow-md);
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.intro strong {
+  font-size: 14px;
+}
+
+.intro ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.intro li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 8px;
+  align-items: start;
+}
+
+.intro li svg {
+  margin-top: 2px;
+  color: var(--c-primary, #4f8df7);
+}
+
+.intro kbd {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--c-border, #d0d5dd);
+  font-size: 12px;
 }

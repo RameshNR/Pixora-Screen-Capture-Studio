@@ -1,6 +1,6 @@
 import { isStorageUnavailable } from '@/shared/utils/errors';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import type { AutoFrame, CaptureRecord, ImageFormat, Settings } from '@/shared/types';
 import { loadSettings } from '@/settings/settings-service';
 import { usePageContextMenu } from '@/shared/components/PageContextMenu';
@@ -50,6 +50,7 @@ import { ImageRail } from '../components/ImageRail';
 import { EraseSwitch, FiltersPanel, isEraseTool } from '../components/RetouchPanels';
 import { FilmStrip } from '../components/FilmStrip';
 import { BusyPill } from '@/shared/components/BusyPill';
+import { HoldPrevious } from '../components/HoldPrevious';
 import { ImageInfo } from '../components/ImageInfo';
 import { groupIntoFlow } from '@/flow/flow-store';
 import { clearDraft, loadDraft, rememberFile, saveDraft, stampOf } from '../services/drafts';
@@ -88,7 +89,7 @@ export function EditorApp() {
   /** The editor area is full screen (shows the strip of open images). */
   const [pageFull, setPageFull] = useState(() => Boolean(document.fullscreenElement));
   useEffect(() => {
-    const on = () => setPageFull(Boolean(document.fullscreenElement));
+    const on = () => flushSync(() => setPageFull(Boolean(document.fullscreenElement)));
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
@@ -261,12 +262,6 @@ export function EditorApp() {
     }
   };
 
-  /** Opens flow `fid` in the Flow Editor on image `item`, once the image left behind (`prev`) is saved. */
-  const openInFlowEditor = async (fid: string, item: string, prev: string | null) => {
-    if (prev) await saving.current.get(prev);
-    location.assign(chrome.runtime.getURL(`flow.html?id=${encodeURIComponent(fid)}&item=${encodeURIComponent(item)}`));
-  };
-
   /** Stores pictures as captures and adds them to the session (the first one opens). */
   const addImages = async (images: AddedImage[]) => {
     setBusyLabel(images.length > 1 ? `Adding ${images.length} images…` : 'Adding the image…');
@@ -299,10 +294,8 @@ export function EditorApp() {
       });
       if (load.status === 'ready' && moved.has(load.record.id)) setLoad((l) => (l.status === 'ready' ? { ...l, record: { ...l.record, flowId: fid } } : l));
       broadcast({ target: 'broadcast', type: 'history/changed' });
-      // Several images are a flow: they carry on in the Flow Editor (steps, descriptions, Add image),
-      // on the first image added. The image left behind is saved first (its drawings stay editable).
-      await openInFlowEditor(fid, added[0]!, prev);
-      return;
+      // They stay in this editor: the image is added to the list and shown. (Opening the Flow Editor
+      // here loaded a whole new page — the screen went blank and came back — just to add an image.)
     } catch { /* they stay separate images */ }
     const ids = [...setIds, ...added];
     syncUrl(ids, added[0]!);
@@ -335,9 +328,13 @@ export function EditorApp() {
         const into = open.find((r) => r.flowId)?.flowId;
         const loose = open.filter((r) => r.kind === 'screenshot' && !r.flowId).map((r) => r.id);
         const fid = into ? await groupIntoFlow([...loose, ...fresh], { into }) : await groupIntoFlow([...loose, ...fresh]);
+        // Kept together in Recent captures; they stay in this editor (no new page).
+        setRecords((r) => {
+          const next = { ...r };
+          for (const x of [...loose, ...fresh]) if (next[x]) next[x] = { ...next[x]!, flowId: fid };
+          return next;
+        });
         broadcast({ target: 'broadcast', type: 'history/changed' });
-        await openInFlowEditor(fid, fresh[0]!, prev);
-        return;
       }
     } catch { /* they join this list */ }
     const ids = [...setIds, ...fresh];
@@ -527,6 +524,7 @@ export function EditorApp() {
       fsStrip = <FilmStrip items={items} currentId={id} onOpen={(x) => void openImage(x)} />;
     }
     content = (
+      <HoldPrevious itemKey={`${id}:${editorKey}`} frozenProps={FROZEN_EDITOR} layerClassName={styles.editorLayer}>
       <Editor
         key={`${id}:${editorKey}`}
         record={load.record}
@@ -569,6 +567,7 @@ export function EditorApp() {
           />
         }
       />
+      </HoldPrevious>
     );
   }
   return (
@@ -656,6 +655,11 @@ export interface EditorProps {
   inline?: { panelSlot: HTMLElement | null; requestedTool: { tool: Tool; n: number } | null; requestedSelect?: { id: string; n: number } | null; onToolChange: (t: Tool) => void; onSelectionChange: (annotationId: string | null) => void };
   /** Keeps the drawings of the image in the database as they are made (a reload brings them back, editable). */
   keepDrafts?: boolean;
+  /**
+   * Kept on screen for a moment after switching to another image (see HoldPrevious): it no longer
+   * answers keys, so only the image now open does.
+   */
+  frozen?: boolean;
 }
 
 export interface EditorActions {
@@ -666,13 +670,18 @@ export interface EditorActions {
   hasSelection: boolean;
 }
 
+/** What the editor of the image left behind gets while it is kept on screen for a moment (HoldPrevious). */
+export const FROZEN_EDITOR: Partial<EditorProps> = { frozen: true, onStep: undefined, onHistory: undefined, onSaved: undefined, actionsRef: undefined };
+
 /** The page's one-time URL requests (?ocr, ?autosave, ?copy) were handled (by the first image opened). */
 let urlActionsUsed = false;
 /** Captures whose "extract text" request was handled in this page. */
 const ocrDone = new Set<string>();
 
-export function Editor({ record: initialRecord, initialDoc, settings, params, onCollage, initialHistory, onHistory, onSaved, embedded, frameApply, actionsRef, rail, strip, onStep, videoMode, inline, keepDrafts = false }: EditorProps) {
+export function Editor({ record: initialRecord, initialDoc, settings, params, onCollage, initialHistory, onHistory, onSaved, embedded, frameApply, actionsRef, rail, strip, onStep, videoMode, inline, keepDrafts = false, frozen = false }: EditorProps) {
   const toast = useToast();
+  const frozenRef = useRef(frozen);
+  frozenRef.current = frozen;
   const [hist, dispatch] = useReducer(historyReducer, initialDoc, (d: EditorDoc) => initialHistory ?? createHistory(d));
   // Report the history only when it really changes: re-sending an old history on a parent
   // re-render would bring back edits the host just discarded (Restore / Restore all).
@@ -715,7 +724,9 @@ export function Editor({ record: initialRecord, initialDoc, settings, params, on
   const [fullScreen, setFullScreen] = useState(() => Boolean(document.fullscreenElement));
   useEffect(() => {
     // Full screen changes the picture area's size: show the whole picture again.
-    const on = () => { setFullScreen(Boolean(document.fullscreenElement)); requestAnimationFrame(() => requestAnimationFrame(() => workspace.current?.fit())); };
+    // At once (before the browser draws): the toolbar and panels went away a frame after the picture
+    // area had already filled the screen, and the page jumped.
+    const on = () => { flushSync(() => setFullScreen(Boolean(document.fullscreenElement))); requestAnimationFrame(() => workspace.current?.fit()); };
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
@@ -736,6 +747,7 @@ export function Editor({ record: initialRecord, initialDoc, settings, params, on
   useEffect(() => {
     if (!fullScreen) { setFsInfo(false); return; }
     const onKey = (e: KeyboardEvent) => {
+      if (frozenRef.current) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); onStep?.(e.key === 'ArrowRight' ? 1 : -1); }
@@ -1834,6 +1846,7 @@ export function Editor({ record: initialRecord, initialDoc, settings, params, on
     };
     if (videoMode) { delete keys.c; delete keys.f; delete keys.i; delete keys.q; delete keys.j; delete keys.y; }
     const onKey = (e: KeyboardEvent) => {
+      if (frozenRef.current) return;
       const target = e.target as HTMLElement;
       // Only block shortcuts while the user is typing (sliders, buttons and swatches keep them working).
       const typing = target.closest('textarea, select, [contenteditable="true"]') || (target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button', 'color'].includes(target.type));
@@ -1953,7 +1966,7 @@ export function Editor({ record: initialRecord, initialDoc, settings, params, on
   const steps = timeline(hist).length;
   const layerCount = doc.annotations.length + (doc.watermark ? 1 : 0) + (doc.frame ? 1 : 0);
 
-  if (actionsRef) actionsRef.current = { copy: () => void copy(), download: () => void download(false), busy, hasSelection: Boolean(selected) };
+  if (actionsRef && !frozen) actionsRef.current = { copy: () => void copy(), download: () => void download(false), busy, hasSelection: Boolean(selected) };
 
   /** Inline: the settings panel goes into the page's slot (the Draw tab); otherwise it is the side panel. */
   const panelPortal = (node: JSX.Element) => (inline ? (inline.panelSlot ? createPortal(node, inline.panelSlot) : null) : node);

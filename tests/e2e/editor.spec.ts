@@ -531,9 +531,9 @@ test.describe('screenshot editor', () => {
     // S-curve arrow (two bend points) via a preset, then three bends.
     await editor.keyboard.press('a');
     await drag(cx - 80, cy + 40, cx + 60, cy - 30);
-    // New lines default to 14 px.
+    // New lines default to 10 px (1.1.6).
     await panelTab(editor, 'Line', 'Customize');
-    await expect(editor.getByRole('slider', { name: 'Thickness' })).toHaveValue('14');
+    await expect(editor.getByRole('slider', { name: 'Thickness' })).toHaveValue('10');
     await panelTab(editor, 'Line', 'Styles');
     const styles = editor.getByRole('listbox', { name: 'Line and arrow styles' });
     await styles.getByRole('option', { name: 'S-curve' }).click();

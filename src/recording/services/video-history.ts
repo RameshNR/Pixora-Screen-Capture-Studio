@@ -2,6 +2,9 @@ import type { Marker, VideoRedaction } from '@/shared/types';
 import type { Watermark } from '@/editor/types';
 import { getBounds } from '@/editor/tools/annotations';
 import { overlayName, type VideoOverlay } from './video-overlays';
+import type { AudioClip } from './audio-clips';
+
+const NONE: AudioClip[] = [];
 
 /**
  * Undo / redo of the video page: drawings, watermark, chapters, privacy regions and the trim range.
@@ -13,6 +16,9 @@ export interface VideoSnapshot {
   markers: Marker[];
   regions: VideoRedaction[];
   trim: { start: number; end: number } | null;
+  /** Added audio (files and voice-overs) and the recording's own volume. */
+  audioClips?: AudioClip[];
+  sourceVolume?: number;
 }
 
 export interface VideoHistoryEntry {
@@ -38,6 +44,7 @@ export function createVideoHistory(snapshot: VideoSnapshot): VideoHistory {
 
 export function sameSnapshot(a: VideoSnapshot, b: VideoSnapshot): boolean {
   return a.overlays === b.overlays && a.watermark === b.watermark && a.markers === b.markers && a.regions === b.regions
+    && (a.audioClips ?? NONE) === (b.audioClips ?? NONE) && (a.sourceVolume ?? 1) === (b.sourceVolume ?? 1)
     && (a.trim === b.trim || (a.trim?.start === b.trim?.start && a.trim?.end === b.trim?.end));
 }
 
@@ -74,6 +81,8 @@ export function describeVideoChange(a: VideoSnapshot, b: VideoSnapshot): string 
   if (a.watermark !== b.watermark) return !a.watermark ? 'Add watermark' : !b.watermark ? 'Remove watermark' : 'Edit watermark';
   if (a.markers !== b.markers) return listChange(a.markers, b.markers, 'chapter');
   if (a.regions !== b.regions) return listChange(a.regions, b.regions, 'privacy region');
+  if ((a.audioClips ?? NONE) !== (b.audioClips ?? NONE)) return listChange(a.audioClips ?? NONE, b.audioClips ?? NONE, 'audio');
+  if ((a.sourceVolume ?? 1) !== (b.sourceVolume ?? 1)) return 'Change recording volume';
   return b.trim ? 'Trim video' : 'Clear trim';
 }
 
@@ -92,9 +101,9 @@ export function redoVideoHistory(h: VideoHistory): VideoHistory {
   return next ? { past: [...h.past, h.present], present: next, future: h.future.slice(1) } : h;
 }
 
-/** The video without edits: no drawings, watermark, privacy regions or trim. Chapters are kept. */
+/** The video without edits: no drawings, watermark, privacy regions or trim. Chapters and added audio are kept. */
 export function resetSnapshot(s: VideoSnapshot): VideoSnapshot {
-  return { overlays: [], watermark: null, markers: s.markers, regions: [], trim: null };
+  return { overlays: [], watermark: null, markers: s.markers, regions: [], trim: null, ...(s.audioClips ? { audioClips: s.audioClips } : {}), ...(s.sourceVolume !== undefined ? { sourceVolume: s.sourceVolume } : {}) };
 }
 
 export const canResetSnapshot = (s: VideoSnapshot): boolean => s.overlays.length > 0 || Boolean(s.watermark) || s.regions.length > 0 || Boolean(s.trim);

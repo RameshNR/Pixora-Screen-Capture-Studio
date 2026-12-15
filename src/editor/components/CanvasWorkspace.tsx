@@ -1,5 +1,6 @@
 import { Spinner } from '@/shared/components/Progress';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Annotation, CalloutAnnotation, EditorDoc, Point, Rect, RedactLook, TextAnnotation, Tool, ToolStyles, Watermark } from '../types';
 import { HANDLE_HIT_RADIUS, renderScene, usedFonts, type CompareRender } from '../render';
 import { annotationId, rectFromPoints } from '../tools/common';
@@ -253,18 +254,55 @@ export const CanvasWorkspace = forwardRef<WorkspaceHandle, Props>(function Canva
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setView((v) => ({ ...v, width: el.clientWidth, height: el.clientHeight })));
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      // A fitted picture and a real resize (full screen on / off, the window resized): fit it again
+      // in this same frame. It was re-fitted 150 ms later, so the picture first showed at the old
+      // zoom (cut off, or small) and then jumped — the page "shook" entering / leaving full screen.
+      // Fitted: by "fit" here, or the zoom is what fits the size before (fitted on opening).
+      const before = viewRef.current;
+      const fittedNow = (fittedZoom.current !== null && Math.abs(fittedZoom.current - zoomRef.current) < 1e-6)
+        || (before.width > 0 && Math.abs(Math.round(fitZoomForRef.current(before.width, before.height) * 1e4) / 1e4 - zoomRef.current) < 2e-3);
+      const ref = fittedZoom.current !== null ? fittedView.current : { w: before.width, h: before.height };
+      const big = Math.abs(w - ref.w) >= 24 || Math.abs(h - ref.h) >= 24;
+      if (fittedNow && big) {
+        const z = Math.round(fitZoomRef.current() * 1e4) / 1e4;
+        fittedView.current = { w, h };
+        fittedZoom.current = z;
+        flushSync(() => {
+          setView((v) => ({ ...v, width: w, height: h }));
+          if (Math.abs(z - zoomRef.current) > 1e-3) onZoomRef.current(z);
+        });
+        return;
+      }
+      setView((v) => ({ ...v, width: w, height: h }));
+    });
     ro.observe(el);
     setView((v) => ({ ...v, width: el.clientWidth, height: el.clientHeight }));
     return () => ro.disconnect();
   }, []);
 
-  const fitZoom = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return 1;
-    const z = Math.min((el.clientWidth - padding * 2) / outer.w, (el.clientHeight - padding * 2 - bottomInset) / outer.h, padding ? 1 : Infinity);
+  /** The zoom that shows the whole picture in a view of this size. */
+  const fitZoomFor = useCallback((w: number, h: number) => {
+    const z = Math.min((w - padding * 2) / outer.w, (h - padding * 2 - bottomInset) / outer.h, padding ? 1 : Infinity);
     return Math.max(0.02, z);
   }, [outer.w, outer.h, padding, bottomInset]);
+  const fitZoom = useCallback(() => {
+    const el = scrollRef.current;
+    return el ? fitZoomFor(el.clientWidth, el.clientHeight) : 1;
+  }, [fitZoomFor]);
+  /** The latest values, for the size watcher (it is set up once). */
+  const fitZoomRef = useRef(fitZoom);
+  fitZoomRef.current = fitZoom;
+  const fitZoomForRef = useRef(fitZoomFor);
+  fitZoomForRef.current = fitZoomFor;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const onZoomRef = useRef(onZoom);
+  onZoomRef.current = onZoom;
 
   /** The zoom last set by "fit": while it is unchanged, the picture re-fits when the view resizes. */
   /**
@@ -335,6 +373,25 @@ export const CanvasWorkspace = forwardRef<WorkspaceHandle, Props>(function Canva
   }, [doc, draft]);
 
   /* --------------------------------- render --------------------------------- */
+  /**
+   * Chrome's graphics can reset (Remote Desktop sessions, driver updates, sleep): the canvas then
+   * loses its picture and stayed white until the page was reloaded. Draw it again when Chrome gives
+   * the canvas back, when the page is shown again, and on entering / leaving full screen.
+   */
+  const [gpuTick, setGpuTick] = useState(0);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const redraw = () => setGpuTick((t) => t + 1);
+    const onVisible = () => { if (document.visibilityState === 'visible') redraw(); };
+    canvas?.addEventListener('contextrestored', redraw);
+    document.addEventListener('visibilitychange', onVisible);
+    document.addEventListener('fullscreenchange', redraw);
+    return () => {
+      canvas?.removeEventListener('contextrestored', redraw);
+      document.removeEventListener('visibilitychange', onVisible);
+      document.removeEventListener('fullscreenchange', redraw);
+    };
+  }, []);
   /** Just opened: draw straight away (a new canvas is blank — switching images flickered). */
   const mountedAt = useRef(performance.now());
   useLayoutEffect(() => {
@@ -371,7 +428,7 @@ export const CanvasWorkspace = forwardRef<WorkspaceHandle, Props>(function Canva
     if (performance.now() - mountedAt.current < 400) { paint(); return; }
     const raf = requestAnimationFrame(paint);
     return () => cancelAnimationFrame(raf);
-  }, [doc, zoom, originX, originY, dpr, selectedId, moveOnlyId, multiIds, manyDraft, markDraft, draft, crop, cut, eraserTrail, eraserAt, tool, erasing, eraserSize, toolStyles.eraseImage.fill, view.width, view.height, canvasH, textEdit, fontsTick, area, boxDraft, baseOverride, noFilters, retouchBrush, retouch?.paint, compare, loupe, loupeAt]);
+  }, [doc, zoom, originX, originY, dpr, selectedId, moveOnlyId, multiIds, manyDraft, markDraft, draft, crop, cut, eraserTrail, eraserAt, tool, erasing, eraserSize, toolStyles.eraseImage.fill, view.width, view.height, canvasH, textEdit, fontsTick, gpuTick, area, boxDraft, baseOverride, noFilters, retouchBrush, retouch?.paint, compare, loupe, loupeAt]);
 
   /** Side by side: the pane (0 Before, 1 After) under a document point. */
   const paneAt = (p: Point): 0 | 1 => ((compare?.vertical ? p.y > doc.height / 2 : p.x > doc.width / 2) ? 1 : 0);

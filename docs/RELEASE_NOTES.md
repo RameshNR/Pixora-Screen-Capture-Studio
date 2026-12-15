@@ -3,18 +3,27 @@
 ## 1.1.6 — line designs, editable drawings after reload, copy between images (November 2026)
 
 ### New
+- **Audio in the video editor**: a new Audio tab adds music or narration to a video. Upload audio files (MP3, WAV, M4A, OGG…) or **record a voice-over** while the video plays from the playhead. Clips show on the timeline (drag to move, drag an edge to cut), each with its own volume, mute and fade in / out, and play along in the preview. The recording's own sound has its own volume. Exports mix it all in (Recording + added, Added audio only, Recording only or no audio), also on videos that had no sound. Undo / redo covers audio, and clips are saved with the recording.
 - **Line designs**: zigzag, wavy, scalloped, curly and spiral lines, each shown as a picture in the Design list.
 - **Several lines at once**: draw 1–20 lines side by side with an adjustable gap.
 - **More line and border styles**: dash-dot, dash-dot-dot, long dash and loose / dense dotted, dashed and dash-dot variants, besides solid, dashed and dotted.
 - **Type any pixel value**: every pixel slider has a box to type the exact size (also beyond the slider's range).
 - **Copy & paste between images**: copy one or more annotations and paste them on another image (or in another Pixora tab); they land in the same place.
-- **Adding images opens the Flow Editor**: images added in the screenshot editor carry on there, with steps and descriptions.
+- **Adding images keeps them together**: images added in the screenshot editor join its image list straight away (no new page) and are kept as one flow in Recent captures, which opens in the Flow Editor with steps and descriptions.
 
 ### Improved
 - Lines, arrows and shapes start at 10 px.
 - Drawings are kept as you make them: after a reload (or closing the tab) they come back still editable; one Undo removes them.
 - Shape opacity makes the shape see-through (it used to darken it with the Glass, Shadow and Glow finishes); Gradient and Glass now also show on shapes without a fill.
 - A page that runs into an error shows what happened and a Reload button instead of an empty white window.
+- The screenshot editor draws the picture again by itself when Chrome resets its graphics (Remote Desktop, sleep, driver updates) or leaves full screen, instead of staying white until a reload.
+- Fixed: the popup closed with an error when you rested on Desktop, Camera Only, This Tab or Custom Area while the popup was very small (seen over Remote Desktop) — the hint kept moving between the edges until the page crashed.
+- Fixed: Custom area of a screen / window never started — the area picker did not appear over the preview after choosing what to share.
+- Choosing a custom area of a screen: a short guide shows how; the area can be moved, resized from its edges and corners, or nudged with the arrow keys instead of drawn again; "Whole screen" / "Whole window" picks everything shared in one click; the bar sits at the top, clear of Chrome's "sharing your screen" bar.
+- Whole-screen recordings: the mouse no longer lags behind and moves slowly. Frames are only held back while the page under Chrome's sharing bar scrolls, and not at all on machines too slow for it (Remote Desktop).
+- MP4 recordings use H.264 with its settings in the stream (avc3) where Chrome supports it, so a recording whose frames change size keeps going (Chrome reported "the codec description is not supposed to change").
+- Switching images no longer flickers: the editor of the image left behind stays in front, as it was, for a moment while the next one gets ready (on slow machines the new one showed small in a corner, with the narrow-window controls, before it filled the screen).
+- Full screen on and off is smooth: the picture is fitted to the new size in the same frame, and the toolbar and panels go away or come back at the same moment (the picture showed at the old zoom first, then jumped).
 
 ## 1.1.5 — filters, erase & remove, compare, flows from images (November 2026)
 

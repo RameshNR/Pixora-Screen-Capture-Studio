@@ -25,7 +25,10 @@ const VIDEO_CANDIDATES: Record<VideoContainer, Array<{ video: Candidate['video']
     { video: 'h264', codecs: ['avc1.640033', 'h264'] },
   ],
   mp4: [
-    { video: 'h264', codecs: ['avc1.640033', 'avc1.64002a', 'avc1.4d002a', 'avc1'] },
+    // avc3 first: its stream settings travel with the video, so a recording whose frames change (a
+    // resized window, the sharing bar painted out) keeps going. With avc1 Chrome reported "the codec
+    // description is not supposed to change during the entire recording".
+    { video: 'h264', codecs: ['avc3.640033', 'avc3.64002a', 'avc3.4d002a', 'avc1.640033', 'avc1.64002a', 'avc1.4d002a', 'avc1'] },
     { video: 'vp9', codecs: ['vp09.00.51.08', 'vp9'] },
     { video: 'av1', codecs: ['av01.0.12M.08', 'av01'] },
   ],
@@ -147,7 +150,7 @@ export function resolveVideoBitrate(overrideKbps: number, width: number, height:
 /** Human-readable codec label from a MIME type, e.g. "VP9 + Opus". */
 export function describeMime(mime: string): string {
   const m = mime.toLowerCase();
-  const video = m.includes('vp9') || m.includes('vp09') ? 'VP9' : m.includes('vp8') ? 'VP8' : m.includes('av01') || m.includes('av1') ? 'AV1' : m.includes('avc1') || m.includes('h264') ? 'H.264' : '';
+  const video = m.includes('vp9') || m.includes('vp09') ? 'VP9' : m.includes('vp8') ? 'VP8' : m.includes('av01') || m.includes('av1') ? 'AV1' : m.includes('avc1') || m.includes('avc3') || m.includes('h264') ? 'H.264' : '';
   const audio = m.includes('opus') ? 'Opus' : m.includes('mp4a') ? 'AAC' : '';
   const container = m.includes('mp4') ? 'MP4' : m.includes('matroska') ? 'MKV' : 'WebM';
   return [container, [video, audio].filter(Boolean).join(' + ')].filter(Boolean).join(' · ');

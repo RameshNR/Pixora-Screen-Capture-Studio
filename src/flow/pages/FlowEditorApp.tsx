@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowDown, ArrowUp, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, FileDown, GripVertical, History as HistoryIcon, Images, ListOrdered, PanelLeftClose, PanelLeftOpen,
   LayoutGrid, Pencil, RotateCcw, Trash2, Undo2, Wand2,
@@ -18,6 +19,7 @@ import { formatDateTime } from '@/shared/utils/format';
 import { Editor, type EditorActions } from '@/editor/pages/EditorApp';
 import { FilmStrip } from '@/editor/components/FilmStrip';
 import { BusyPill } from '@/shared/components/BusyPill';
+import { HoldPrevious } from '@/editor/components/HoldPrevious';
 import { Dropdown, type MenuItem } from '@/shared/components/Dropdown';
 import { usePageContextMenu } from '@/shared/components/PageContextMenu';
 import { createHistory, historyReducer, type HistoryState } from '@/editor/history/history';
@@ -57,7 +59,8 @@ export function FlowEditorApp() {
   /** The editor area is full screen: the flow's images show in a strip next to the controls. */
   const [full, setFull] = useState(() => Boolean(document.fullscreenElement));
   useEffect(() => {
-    const on = () => setFull(Boolean(document.fullscreenElement));
+    // At once (before the browser draws), so the strip appears with the full-screen layout.
+    const on = () => flushSync(() => setFull(Boolean(document.fullscreenElement)));
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
@@ -919,6 +922,7 @@ export function FlowEditorApp() {
               {/* The full-screen area: stays while switching images (only the editor inside changes). */}
               <div className={styles.editorFrame} id="pixora-fs-root">
                 <BusyPill label={busyLabel ?? (selected && loaded.record.id !== selected ? 'Opening the image…' : null)} />
+                <HoldPrevious itemKey={`${loaded.record.id}:${loadedKey(loaded)}`} frozenProps={FROZEN_EMBEDDED} layerClassName={styles.editorLayer}>
                 <EmbeddedEditor
                   onStep={(dir) => { const i = items.findIndex((it) => it.id === loaded.record.id); const next = items[i + dir]; if (next) void select(next.id); }}
                   strip={full && items.length > 1 ? (
@@ -944,6 +948,7 @@ export function FlowEditorApp() {
                   onSaved={(rec) => { const id = loaded.record.id; savedDocs.current.set(id, histories.current.get(id)?.present.doc ?? loaded.doc); setRecords((r) => ({ ...r, [id]: rec })); }}
                   onCollage={(seed) => void openCollage(seed)}
                 />
+                </HoldPrevious>
               </div>
             </>
           )}
@@ -1008,7 +1013,10 @@ export function FlowEditorApp() {
   );
 }
 
-function EmbeddedEditor({ loaded, settings, history, onHistory, onSaved, onCollage, frameApply, actionsRef, strip, onStep }: { strip?: React.ReactNode; onStep?: (dir: 1 | -1) => void; loaded: Loaded; settings: Settings; history?: HistoryState; onHistory: (h: HistoryState) => void; onSaved: (r: CaptureRecord) => void; onCollage: (seed: { blob: Blob; name: string }) => void; frameApply?: FrameApply; actionsRef: { current: EditorActions | null } }) {
+/** The editor of the image left behind, kept on screen for a moment while switching (HoldPrevious). */
+const FROZEN_EMBEDDED = { frozen: true, onStep: undefined, onHistory: () => undefined, onSaved: () => undefined, actionsRef: { current: null } };
+
+function EmbeddedEditor({ loaded, settings, history, onHistory, onSaved, onCollage, frameApply, actionsRef, strip, onStep, frozen }: { frozen?: boolean; strip?: React.ReactNode; onStep?: (dir: 1 | -1) => void; loaded: Loaded; settings: Settings; history?: HistoryState; onHistory: (h: HistoryState) => void; onSaved: (r: CaptureRecord) => void; onCollage: (seed: { blob: Blob; name: string }) => void; frameApply?: FrameApply; actionsRef: { current: EditorActions | null } }) {
   const params = useRef(new URLSearchParams()).current;
   return (
     <Editor
@@ -1026,6 +1034,7 @@ function EmbeddedEditor({ loaded, settings, history, onHistory, onSaved, onColla
       onStep={onStep}
       embedded
       keepDrafts
+      frozen={frozen}
     />
   );
 }

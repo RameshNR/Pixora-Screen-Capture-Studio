@@ -84,7 +84,18 @@ function RecordingWorkspace({ sessionId }: { sessionId: string }) {
     if (pausedForPick.current && sessionRef.current) applyCommand(sessionRef.current, 'resume');
     pausedForPick.current = false;
   }, []);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  /**
+   * The preview element as state: the area picker needs the element itself. Read from the ref while
+   * rendering, it was still missing in the render that first shows the preview together with the
+   * picker ("Getting ready…" has no preview), so the picker drew nothing and Custom area of a
+   * screen / window never started.
+   */
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const setVideo = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    setVideoEl(el);
+  }, []);
   const hooks = useRef(createSessionHooks(sessionId));
   const live = state.sessionId === sessionId && (state.status === 'recording' || state.status === 'paused');
   const now = useNow(state.status === 'recording' || state.status === 'countdown', 250);
@@ -281,8 +292,8 @@ function RecordingWorkspace({ sessionId }: { sessionId: string }) {
 
   // Preview + warn before closing the tab while recording.
   useEffect(() => {
-    if (videoRef.current && preview) videoRef.current.srcObject = preview;
-  }, [preview, phase]);
+    if (videoRef.current && preview && videoRef.current.srcObject !== preview) videoRef.current.srcObject = preview;
+  }, [preview, phase, videoEl]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -403,7 +414,7 @@ function RecordingWorkspace({ sessionId }: { sessionId: string }) {
     <Shell>
       <section className={styles.panel}>
         <div className={styles.previewWrap}>
-          <video ref={videoRef} autoPlay muted playsInline aria-label="Recording preview" style={config?.mode === 'camera' ? { transform: 'scaleX(-1)' } : undefined} />
+          <video ref={setVideo} autoPlay muted playsInline aria-label="Recording preview" style={config?.mode === 'camera' ? { transform: 'scaleX(-1)' } : undefined} />
           {live && (
             <span className={styles.liveBadge}>
               <span className={`${styles.dot} ${state.status === 'paused' ? styles.dotPaused : ''}`} />
@@ -491,7 +502,8 @@ function RecordingWorkspace({ sessionId }: { sessionId: string }) {
       </section>
       {picking && (
         <RegionPicker
-          video={videoRef.current}
+          video={videoEl}
+          intro={picking === 'area'}
           clickToZoom={picking === 'zoom'}
           title={(picking === 'area' ? 'Drag over the part of the screen to record' : picking === 'zoom' ? 'Click where to zoom in, or drag over an area' : 'Drag over the area to highlight') + (pickNote && picking !== 'area' ? ` · ${pickNote}` : '')}
           confirmLabel={picking === 'area' ? 'Record this area' : picking === 'zoom' ? 'Zoom here' : 'Highlight'}
